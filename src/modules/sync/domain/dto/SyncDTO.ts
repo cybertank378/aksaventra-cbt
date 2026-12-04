@@ -140,6 +140,8 @@ export interface MoodlePullPayload {
     description?: string;
     is_visible?: boolean | number;
     visible?: boolean | number;
+    category_id?: number;
+    category_name?: string;
   }>;
   classes?: Array<{
     id: number;
@@ -171,6 +173,9 @@ export interface MoodlePullPayload {
     max_strikes: number;
     active_token?: string;
     token_expiry?: number;
+    moodle_quiz_id?: number;
+    source_type?: "cbt" | "quiz";
+    question_ids?: number[];
   }>;
   questions?: Array<{
     id: number;

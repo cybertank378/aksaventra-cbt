@@ -221,14 +221,35 @@ export class AttemptRepository implements AttemptRepositoryInterface {
     shouldLock: boolean,
   ): Promise<void> {
     await this.db.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.violationLog.create({
-        data: {
-          attemptId,
-          eventType: violation.eventType,
-          details: (violation.details ??
-            {}) as unknown as Prisma.InputJsonValue,
-        },
-      });
+      try {
+        await tx.violationLog.create({
+          data: {
+            attemptId,
+            eventType: violation.eventType,
+            details: (violation.details ??
+              {}) as unknown as Prisma.InputJsonValue,
+          },
+        });
+      } catch (err) {
+        // Graceful fallback if live DB enum has not yet been migrated for new violation types
+        if (
+          violation.eventType === "AI_USAGE_DETECTED" ||
+          violation.eventType === "UNSUPPORTED_BROWSER"
+        ) {
+          await tx.violationLog.create({
+            data: {
+              attemptId,
+              eventType: "DEVTOOLS_OPEN",
+              details: {
+                ...(violation.details ?? {}),
+                originalEventType: violation.eventType,
+              } as unknown as Prisma.InputJsonValue,
+            },
+          });
+        } else {
+          throw err;
+        }
+      }
 
       await tx.attempt.update({
         where: { id: attemptId },

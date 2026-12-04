@@ -24,6 +24,8 @@ export const recordViolationSchema = z.object({
     "TAB_BLUR",
     "FULLSCREEN_EXIT",
     "DEVTOOLS_OPEN",
+    "AI_USAGE_DETECTED",
+    "UNSUPPORTED_BROWSER",
     "PROCTOR_UNLOCK",
     "PROCTOR_RESET_DEVICE",
     "TIME_EXTEND",

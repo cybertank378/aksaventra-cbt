@@ -2,7 +2,9 @@
 
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
+  Globe,
   HardDrive,
   Monitor,
   RefreshCw,
@@ -13,6 +15,8 @@ import {
 } from "lucide-react";
 import { type FC, useCallback, useEffect, useState } from "react";
 import { vault } from "@/libs/dexieVault";
+import { scanDocumentForAiExtensions } from "@/security/aiUsageDetector";
+import { checkCurrentBrowser } from "@/security/browserGuard";
 import { apiRequest } from "@/shared/api/apiRequest";
 import Badge from "@/shared-ui/component/Badge";
 import Button from "@/shared-ui/component/Button";
@@ -45,6 +49,22 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
 }) => {
   const [isRunning, setIsRunning] = useState(false);
   const [checks, setChecks] = useState<Record<string, PreFlightItem>>({
+    browser: {
+      id: "browser",
+      name: "Browser Ujian (Wajib Google Chrome)",
+      description:
+        "Memastikan ujian dibuka melalui Google Chrome resmi, bukan browser bawaan atau browser lain",
+      status: "PENDING",
+      isCritical: true,
+    },
+    aiGuard: {
+      id: "aiGuard",
+      name: "Deteksi Ekstensi AI & Automasi",
+      description:
+        "Memastikan tidak ada ekstensi asisten AI atau browser otomatis yang aktif",
+      status: "PENDING",
+      isCritical: true,
+    },
     storage: {
       id: "storage",
       name: "Penyimpanan Offline (IndexedDB)",
@@ -70,6 +90,33 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
 
   const runAllChecks = useCallback(async () => {
     setIsRunning(true);
+
+    // 0a. Chrome-Only Browser Check
+    const browserResult = checkCurrentBrowser();
+    setChecks((prev) => ({
+      ...prev,
+      browser: {
+        ...prev.browser,
+        status: browserResult.allowed ? "SUCCESS" : "ERROR",
+        detailMessage: browserResult.allowed
+          ? `${browserResult.browserName} terverifikasi`
+          : browserResult.reason,
+      },
+    }));
+
+    // 0b. AI Extension & Automation Check
+    const aiFindings = scanDocumentForAiExtensions();
+    setChecks((prev) => ({
+      ...prev,
+      aiGuard: {
+        ...prev.aiGuard,
+        status: aiFindings.length === 0 ? "SUCCESS" : "ERROR",
+        detailMessage:
+          aiFindings.length === 0
+            ? "Bersih (tidak ada ekstensi AI atau automasi terdeteksi)"
+            : `${aiFindings[0].summary}. Nonaktifkan ekstensi AI lalu klik Uji Ulang.`,
+      },
+    }));
 
     // 1. Storage Check (IndexedDB write & read test)
     setChecks((prev) => ({
@@ -212,6 +259,10 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
 
   const getCheckIcon = (id: string) => {
     switch (id) {
+      case "browser":
+        return <Globe size={18} className="text-[#0d2b5c]" />;
+      case "aiGuard":
+        return <Bot size={18} className="text-rose-600" />;
       case "storage":
         return <HardDrive size={18} className="text-[#0d2b5c]" />;
       case "network":
@@ -265,8 +316,8 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
               </p>
               <p className="text-xs opacity-80">
                 {isAllReady
-                  ? "Perangkat Anda telah lolos pemeriksaan offline storage dan koneksi."
-                  : "Terdapat pemeriksaan kritis yang gagal. Perbaiki sebelum memasukkan token."}
+                  ? "Google Chrome, deteksi anti-AI, penyimpanan offline, dan koneksi server telah terverifikasi."
+                  : "Terdapat pemeriksaan kritis yang gagal (wajib Google Chrome resmi tanpa ekstensi AI). Perbaiki sebelum memasukkan token."}
               </p>
             </div>
           </div>

@@ -26,6 +26,10 @@ import type { StudentAvailableExamDTO } from "@/modules/exams/domain/dto/ExamSna
 import { useExamApi } from "@/modules/exams/presentation/useExamApi";
 import { useUsersApi } from "@/modules/users/presentation/useUsersApi";
 import ViewAnnouncementModal from "@/sections/announcements/molecules/ViewAnnouncementModal";
+import {
+  type BrowserCheckResult,
+  checkCurrentBrowser,
+} from "@/security/browserGuard";
 import { enterExamFullscreenSafe } from "@/security/quizFocusGuard";
 import Badge from "@/shared-ui/component/Badge";
 import Button from "@/shared-ui/component/Button";
@@ -68,6 +72,15 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedAnnouncement, setSelectedAnnouncement] =
     useState<AnnouncementItemDTO | null>(null);
+  const [browserCheck, setBrowserCheck] = useState<BrowserCheckResult | null>(
+    null,
+  );
+
+  useEffect(() => {
+    setBrowserCheck(checkCurrentBrowser());
+  }, []);
+
+  const isBrowserBlocked = browserCheck !== null && !browserCheck.allowed;
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -188,6 +201,27 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
           </div>
         </div>
       </Card>
+
+      {isBrowserBlocked && browserCheck && (
+        <Card className="border-2 border-rose-300 bg-rose-50 p-5 shadow-sm">
+          <div className="flex items-start gap-3.5 text-rose-900">
+            <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-rose-600" />
+            <div className="space-y-1 text-xs sm:text-sm">
+              <p className="font-black text-rose-900">
+                Akses Ujian Diblokir: Wajib Menggunakan Google Chrome
+              </p>
+              <p className="text-rose-800 leading-relaxed">
+                {browserCheck.reason}
+              </p>
+              <p className="text-xs font-semibold text-rose-700">
+                Browser terdeteksi: {browserCheck.browserName}. Tutup browser
+                ini lalu buka kembali halaman ujian di aplikasi{" "}
+                <strong>Google Chrome</strong> resmi.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {errorMessage && (
         <Card className="border-red-200 bg-red-50 p-4">
@@ -451,7 +485,9 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
                     {attemptStatus === "IN_PROGRESS" && exam.attempt ? (
                       <Button
                         className="w-full"
+                        disabled={isBrowserBlocked}
                         onClick={() => {
+                          if (isBrowserBlocked) return;
                           // Trigger fullscreen synchronously inside the click gesture so Chrome keeps it across navigation
                           void enterExamFullscreenSafe();
                           router.push(
@@ -459,8 +495,12 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
                           );
                         }}
                       >
-                        Lanjutkan Ujian
-                        <ArrowRight className="ml-1.5 h-4 w-4" />
+                        {isBrowserBlocked
+                          ? "Buka di Google Chrome untuk Melanjutkan"
+                          : "Lanjutkan Ujian"}
+                        {!isBrowserBlocked && (
+                          <ArrowRight className="ml-1.5 h-4 w-4" />
+                        )}
                       </Button>
                     ) : attemptStatus === "LOCKED" ? (
                       <Button variant="outline" className="w-full" disabled>
@@ -481,10 +521,18 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
                     ) : exam.availabilityStatus === "OPEN" ? (
                       <Button
                         className="w-full"
-                        onClick={() => router.push(`/student/lobby/${exam.id}`)}
+                        disabled={isBrowserBlocked}
+                        onClick={() => {
+                          if (isBrowserBlocked) return;
+                          router.push(`/student/lobby/${exam.id}`);
+                        }}
                       >
-                        Masuk Lobi Ujian
-                        <ArrowRight className="ml-1.5 h-4 w-4" />
+                        {isBrowserBlocked
+                          ? "Wajib Buka via Google Chrome"
+                          : "Masuk Lobi Ujian"}
+                        {!isBrowserBlocked && (
+                          <ArrowRight className="ml-1.5 h-4 w-4" />
+                        )}
                       </Button>
                     ) : exam.availabilityStatus === "UPCOMING" ? (
                       <Button variant="outline" className="w-full" disabled>

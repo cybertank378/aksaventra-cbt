@@ -60,6 +60,14 @@ export class PullMoodleMasterDataUseCase
         case "cbt": {
           const payload =
             await this.syncRepository.pullFromMoodle("pull_exams");
+          if (
+            Array.isArray(payload.questions) &&
+            payload.questions.length > 0
+          ) {
+            counts.questions = await this.syncRepository.upsertQuestions(
+              payload.questions,
+            );
+          }
           counts.exams = await this.syncRepository.upsertExams(
             payload.exams ?? [],
           );
@@ -102,11 +110,11 @@ export class PullMoodleMasterDataUseCase
           counts.students = await runStep("students", () =>
             this.syncRepository.upsertStudents(payload.students ?? []),
           );
-          counts.exams = await runStep("exams", () =>
-            this.syncRepository.upsertExams(payload.exams ?? []),
-          );
           counts.questions = await runStep("questions", () =>
             this.syncRepository.upsertQuestions(payload.questions ?? []),
+          );
+          counts.exams = await runStep("exams", () =>
+            this.syncRepository.upsertExams(payload.exams ?? []),
           );
           break;
         }

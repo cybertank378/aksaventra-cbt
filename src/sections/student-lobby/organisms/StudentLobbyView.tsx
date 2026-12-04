@@ -301,13 +301,26 @@ export const StudentLobbyView: FC<StudentLobbyViewProps> = ({
             </p>
             <ul className="list-disc pl-4 space-y-1 text-slate-600">
               <li>
+                Ujian{" "}
+                <strong>
+                  wajib dikerjakan menggunakan Google Chrome resmi
+                </strong>
+                . Browser bawaan perangkat (Samsung Internet, Mi Browser,
+                Safari, Edge, WebView) maupun browser lain tidak diizinkan.
+              </li>
+              <li>
                 Ujian berlangsung dalam{" "}
                 <strong>mode layar penuh (fullscreen)</strong>. Keluar dari
                 layar penuh akan dicatat sebagai pelanggaran.
               </li>
               <li>
-                Dilarang membuka tab browser lain, berpindah jendela, atau
-                mengaktifkan Developer Tools (F12).
+                Dilarang membuka tab browser lain, berpindah jendela,
+                mengaktifkan Developer Tools (F12), atau menggunakan{" "}
+                <strong>
+                  ekstensi/asisten AI, split-screen, maupun tempel jawaban
+                  otomatis
+                </strong>
+                .
               </li>
               <li>
                 Jawaban otomatis disimpan secara berkala ke database lokal
