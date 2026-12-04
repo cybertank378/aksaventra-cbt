@@ -1,6 +1,8 @@
 import type {
+  AttemptPushSummary,
   MoodlePullPayload,
   OutboundSyncResult,
+  PendingOutboundCounts,
   PushableSyncEntity,
   SyncEntityType,
 } from "../dto/SyncDTO";
@@ -97,4 +99,6 @@ export interface SyncRepositoryInterface {
   ): Promise<OutboundSyncResult>;
 
   pushPendingLocalToMoodle?(): Promise<void>;
+  pushPendingAttemptsToMoodle?(): Promise<AttemptPushSummary>;
+  getPendingOutboundCounts?(): Promise<PendingOutboundCounts>;
 }

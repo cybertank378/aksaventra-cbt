@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Download, HardDrive } from "lucide-react";
+import { CheckCircle2, Download, HardDrive, RefreshCw } from "lucide-react";
 import { type FC, useEffect, useState } from "react";
 import Button from "@/shared-ui/component/Button";
 
@@ -11,6 +11,8 @@ export interface OfflineReceiptModalProps {
   studentName?: string;
   answersCount: number;
   answersPayload: Record<number, unknown>;
+  onRetrySubmit?: () => void | Promise<void>;
+  isRetrying?: boolean;
   onClose?: () => void;
 }
 
@@ -33,6 +35,8 @@ export const OfflineReceiptModal: FC<OfflineReceiptModalProps> = ({
   studentName = "Siswa",
   answersCount,
   answersPayload,
+  onRetrySubmit,
+  isRetrying = false,
   onClose,
 }) => {
   const [sealHash, setSealHash] = useState<string>("MENGIKUTKAN_SEGEL...");
@@ -141,7 +145,29 @@ export const OfflineReceiptModal: FC<OfflineReceiptModalProps> = ({
           </div>
         </div>
 
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-left text-[11px] leading-relaxed text-amber-900">
+          <strong>Auto-Sync Aktif:</strong> Jangan tutup halaman ini jika masih
+          menunggu jaringan. Sistem akan otomatis mengirim jawaban begitu
+          koneksi kembali online, atau tekan tombol kirim ulang di bawah.
+        </div>
+
         <div className="flex flex-col gap-3">
+          {onRetrySubmit && (
+            <Button
+              type="button"
+              variant="filled"
+              color="teal"
+              size="lg"
+              fullWidth
+              loading={isRetrying}
+              onClick={() => void onRetrySubmit()}
+              leftIcon={RefreshCw}
+              className="shadow-md font-bold"
+            >
+              Coba Kirim Sekarang
+            </Button>
+          )}
+
           <Button
             type="button"
             variant="filled"

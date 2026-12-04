@@ -161,11 +161,15 @@ describe("quizFocusGuard (Exam Focus & Anti-Cheating Guard)", () => {
       }
     });
 
-    it("triggers TAB_BLUR violation on window blur", () => {
+    it("triggers TAB_BLUR violation on window blur and pagehide", () => {
       const violationHandler = vi.fn();
       unbind = attachExamFocusListeners({ onViolation: violationHandler });
 
       window.dispatchEvent(new Event("blur"));
+      expect(violationHandler).toHaveBeenCalledWith("TAB_BLUR");
+
+      violationHandler.mockClear();
+      window.dispatchEvent(new Event("pagehide"));
       expect(violationHandler).toHaveBeenCalledWith("TAB_BLUR");
     });
 

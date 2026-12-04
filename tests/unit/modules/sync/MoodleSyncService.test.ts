@@ -703,4 +703,94 @@ describe("MoodleSyncService Bidirectional Sync", () => {
       "902": "A,C",
     });
   });
+
+  it("syncExamsFromMoodle isolates per-exam failures and retries oversized questionsJson without aborting remaining exams", async () => {
+    const baseDb = createMockDb();
+    const db = {
+      ...baseDb,
+      subject: {
+        ...baseDb.subject,
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      question: {
+        ...baseDb.question,
+        findMany: vi.fn().mockResolvedValue([
+          {
+            moodleQuestionId: 991,
+            type: "multichoice",
+            stem: "Soal dengan gambar sangat besar",
+            points: 1,
+            optionsJson: [{ label: "A", text: "Benar", isCorrect: true }],
+          },
+        ]),
+      },
+      exam: {
+        ...baseDb.exam,
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi
+          .fn()
+          .mockResolvedValueOnce({ id: "exam-1" })
+          .mockRejectedValueOnce(new Error("ER_NET_PACKET_TOO_LARGE"))
+          .mockResolvedValueOnce({ id: "exam-2-fallback" })
+          .mockResolvedValueOnce({ id: "exam-3" }),
+      },
+    };
+
+    const callMoodle = vi.fn().mockResolvedValue({
+      success: true,
+      message: "ok",
+      data_json: JSON.stringify({
+        exams: [
+          {
+            id: 101,
+            course_id: 10,
+            course_name: "BIN",
+            title: "PAS BIN 7",
+            time_open: 0,
+            time_close: 0,
+            duration_seconds: 5400,
+            max_strikes: 3,
+            active_token: "BIN001",
+            question_ids: [],
+          },
+          {
+            id: 102,
+            course_id: 11,
+            course_name: "IPA",
+            title: "PAS IPA 7",
+            time_open: 0,
+            time_close: 0,
+            duration_seconds: 5400,
+            max_strikes: 3,
+            active_token: "IPA001",
+            question_ids: [991],
+          },
+          {
+            id: 103,
+            course_id: 12,
+            course_name: "MTK",
+            title: "PAS MTK 7",
+            time_open: 0,
+            time_close: 0,
+            duration_seconds: 5400,
+            max_strikes: 3,
+            active_token: "MTK001",
+            question_ids: [],
+          },
+        ],
+      }),
+    });
+
+    const service = new MoodleSyncService(
+      db as unknown as PrismaClient,
+      callMoodle,
+    );
+    const count = await service.syncExamsFromMoodle();
+
+    expect(count).toBe(3);
+    expect(db.exam.create).toHaveBeenCalledTimes(4);
+    expect(db.exam.create.mock.calls[2]?.[0]?.data?.moodleCbtId).toBe(102);
+    expect(db.exam.create.mock.calls[2]?.[0]?.data?.questionsJson).toEqual([]);
+    expect(db.exam.create.mock.calls[3]?.[0]?.data?.moodleCbtId).toBe(103);
+  });
 });

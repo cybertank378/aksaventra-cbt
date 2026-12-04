@@ -123,11 +123,30 @@ export type PushEntityInput =
       };
     };
 
+export interface PendingOutboundCounts {
+  subjects: number;
+  classes: number;
+  users: number;
+  exams: number;
+  questions: number;
+  submittedAttempts: number;
+}
+
+export interface AttemptPushSummary {
+  synced: number;
+  failed: number;
+  offline: boolean;
+}
+
 export interface SyncWorkerStatus {
   started: boolean;
   isSyncing: boolean;
   intervalMs: number;
   lastSyncedAt: string | null;
+  lastOutboundSyncedAt?: string | null;
+  moodleOnline?: boolean;
+  consecutiveFailures?: number;
+  pendingOutbound?: PendingOutboundCounts;
   lastResult: SyncResult | null;
   lastError: string | null;
 }

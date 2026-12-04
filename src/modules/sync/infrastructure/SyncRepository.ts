@@ -3,8 +3,10 @@ import { cleanHtmlForEditor } from "@/libs/htmlEditorUtils";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
 import type {
+  AttemptPushSummary,
   MoodlePullPayload,
   OutboundSyncResult,
+  PendingOutboundCounts,
   PushableSyncEntity,
   SyncEntityType,
 } from "../domain/dto/SyncDTO";
@@ -33,6 +35,29 @@ interface MoodleManageScheduleResponse {
   success: boolean;
   message: string;
   cbt_id?: number;
+}
+
+export function isMoodleUnreachableError(
+  errorMessage?: string | null,
+): boolean {
+  if (!errorMessage) return false;
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes("fetch failed") ||
+    lower.includes("econnrefused") ||
+    lower.includes("etimedout") ||
+    lower.includes("ehostunreach") ||
+    lower.includes("enotfound") ||
+    lower.includes("enetunreach") ||
+    lower.includes("econnreset") ||
+    lower.includes("socket hang up") ||
+    lower.includes("aborterror") ||
+    lower.includes("timeouterror") ||
+    lower.includes("timed out") ||
+    lower.includes("http error! status: 502") ||
+    lower.includes("http error! status: 503") ||
+    lower.includes("http error! status: 504")
+  );
 }
 
 const VALID_QUESTION_TYPES = new Set([
@@ -774,58 +799,78 @@ export class SyncRepository implements SyncRepositoryInterface {
       );
       const builtQuestions = buildExamQuestions(e.question_ids);
 
-      const existing = await this.db.exam.findUnique({
-        where: { moodleCbtId: e.id },
-      });
+      const saveExamRecord = async (includeQuestions: boolean) => {
+        const existing = await this.db.exam.findUnique({
+          where: { moodleCbtId: e.id },
+        });
 
-      if (existing) {
-        await this.db.exam.update({
-          where: { id: existing.id },
-          data: {
-            title: safeTitle,
-            courseName: resolvedCourseName || existing.courseName,
-            durationSeconds:
-              e.duration_seconds > 0
-                ? e.duration_seconds
-                : existing.durationSeconds,
-            maxStrikes: e.max_strikes || existing.maxStrikes,
-            activeToken: e.active_token?.trim()
-              ? safeToken
-              : existing.activeToken,
-            tokenExpiresAt: tokenExpiry,
-            timeOpen,
-            timeClose,
-            ...(builtQuestions
-              ? {
-                  questionsJson:
-                    builtQuestions.items as unknown as Prisma.InputJsonValue,
-                  answerKeysJson:
-                    builtQuestions.answerKeys as unknown as Prisma.InputJsonValue,
-                }
-              : {}),
-          },
-        });
-      } else {
-        await this.db.exam.create({
-          data: {
-            moodleCbtId: e.id,
-            title: safeTitle,
-            courseName: resolvedCourseName,
-            durationSeconds: e.duration_seconds > 0 ? e.duration_seconds : 5400,
-            maxStrikes: e.max_strikes || 3,
-            sebRequired: false,
-            activeToken: safeToken,
-            tokenExpiresAt: tokenExpiry,
-            questionsJson: (builtQuestions?.items ??
-              []) as unknown as Prisma.InputJsonValue,
-            answerKeysJson: (builtQuestions?.answerKeys ??
-              {}) as unknown as Prisma.InputJsonValue,
-            timeOpen,
-            timeClose,
-          },
-        });
+        if (existing) {
+          await this.db.exam.update({
+            where: { id: existing.id },
+            data: {
+              title: safeTitle,
+              courseName: resolvedCourseName || existing.courseName,
+              durationSeconds:
+                e.duration_seconds > 0
+                  ? e.duration_seconds
+                  : existing.durationSeconds,
+              maxStrikes: e.max_strikes || existing.maxStrikes,
+              activeToken: e.active_token?.trim()
+                ? safeToken
+                : existing.activeToken,
+              tokenExpiresAt: tokenExpiry,
+              timeOpen,
+              timeClose,
+              ...(includeQuestions && builtQuestions
+                ? {
+                    questionsJson:
+                      builtQuestions.items as unknown as Prisma.InputJsonValue,
+                    answerKeysJson:
+                      builtQuestions.answerKeys as unknown as Prisma.InputJsonValue,
+                  }
+                : {}),
+            },
+          });
+        } else {
+          await this.db.exam.create({
+            data: {
+              moodleCbtId: e.id,
+              title: safeTitle,
+              courseName: resolvedCourseName,
+              durationSeconds:
+                e.duration_seconds > 0 ? e.duration_seconds : 5400,
+              maxStrikes: e.max_strikes || 3,
+              sebRequired: false,
+              activeToken: safeToken,
+              tokenExpiresAt: tokenExpiry,
+              questionsJson: (includeQuestions && builtQuestions
+                ? builtQuestions.items
+                : []) as unknown as Prisma.InputJsonValue,
+              answerKeysJson: (includeQuestions && builtQuestions
+                ? builtQuestions.answerKeys
+                : {}) as unknown as Prisma.InputJsonValue,
+              timeOpen,
+              timeClose,
+            },
+          });
+        }
+      };
+
+      try {
+        await saveExamRecord(true);
+        count++;
+      } catch {
+        // Retry without oversized inline questionsJson (e.g. MariaDB max_allowed_packet on base64 images)
+        // so one heavy quiz never aborts syncing all remaining exams.
+        if (builtQuestions) {
+          try {
+            await saveExamRecord(false);
+            count++;
+          } catch {
+            // Skip single failing record so remaining exams still sync
+          }
+        }
       }
-      count++;
     }
     return count;
   }
@@ -1466,68 +1511,311 @@ export class SyncRepository implements SyncRepositoryInterface {
     }
   }
 
+  public async pushPendingAttemptsToMoodle(): Promise<AttemptPushSummary> {
+    let synced = 0;
+    let failed = 0;
+
+    if (typeof this.db.attempt?.findMany !== "function") {
+      return { synced: 0, failed: 0, offline: false };
+    }
+
+    try {
+      const pendingAttempts = await this.db.attempt.findMany({
+        where: {
+          status: "SUBMITTED",
+          syncedToMoodle: false,
+        },
+        include: {
+          exam: {
+            select: {
+              id: true,
+              moodleCbtId: true,
+              title: true,
+              courseName: true,
+              durationSeconds: true,
+              maxStrikes: true,
+              activeToken: true,
+              timeOpen: true,
+              timeClose: true,
+            },
+          },
+          user: {
+            select: {
+              id: true,
+              moodleUserId: true,
+              username: true,
+              fullName: true,
+              role: true,
+              classGroupId: true,
+              isActive: true,
+            },
+          },
+          violationLogs: {
+            select: {
+              eventType: true,
+              details: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+        orderBy: { finishedAt: "asc" },
+        take: 50,
+      });
+
+      for (const att of pendingAttempts) {
+        let moodleCbtId = att.exam?.moodleCbtId ?? 0;
+        if (att.exam && (moodleCbtId <= 0 || moodleCbtId >= 900_000)) {
+          const examPush = await this.pushExamToMoodle({
+            id: att.exam.id,
+            moodleCbtId: att.exam.moodleCbtId,
+            title: att.exam.title,
+            courseName: att.exam.courseName,
+            durationSeconds: att.exam.durationSeconds,
+            maxStrikes: att.exam.maxStrikes,
+            activeToken: att.exam.activeToken,
+            timeOpen: att.exam.timeOpen,
+            timeClose: att.exam.timeClose,
+          });
+          if (!examPush.synced && isMoodleUnreachableError(examPush.error)) {
+            return { synced, failed: failed + 1, offline: true };
+          }
+          if (examPush.moodleId && examPush.moodleId > 0) {
+            moodleCbtId = examPush.moodleId;
+          }
+        }
+
+        let moodleUserId = att.user?.moodleUserId ?? 0;
+        if (att.user && moodleUserId <= 0) {
+          const userPush = await this.pushStudentToMoodle({
+            id: att.user.id,
+            moodleUserId: att.user.moodleUserId,
+            username: att.user.username,
+            fullName: att.user.fullName,
+            role: att.user.role,
+            classGroupId: att.user.classGroupId,
+            isActive: att.user.isActive,
+          });
+          if (!userPush.synced && isMoodleUnreachableError(userPush.error)) {
+            return { synced, failed: failed + 1, offline: true };
+          }
+          if (userPush.moodleId && userPush.moodleId > 0) {
+            moodleUserId = userPush.moodleId;
+          }
+        }
+
+        try {
+          const finishDate = att.finishedAt ?? att.updatedAt ?? new Date();
+          const res = await this.callMoodle<MoodleSyncMasterResponse>(
+            "mod_cbt_sync_master",
+            {
+              action: "push_attempt_result",
+              payload: JSON.stringify({
+                moodle_attempt_id: att.moodleAttemptId ?? 0,
+                moodle_cbt_id: moodleCbtId,
+                exam_title: att.exam?.title ?? "",
+                moodle_user_id: moodleUserId,
+                username: att.user?.username ?? "",
+                status: att.status,
+                timestart: Math.floor(att.startedAt.getTime() / 1000),
+                timefinish: Math.floor(finishDate.getTime() / 1000),
+                extra_time: att.extraTimeSeconds,
+                strike_count: att.strikeCount,
+                device_hash: att.deviceHash,
+                ip_address: att.ipAddress,
+                question_order: att.questionOrder ?? [],
+                answers_json: att.answersJson ?? {},
+                sync_version: att.syncVersion,
+                sumgrades: att.finalScore ?? 0,
+                violation_logs: (att.violationLogs ?? []).map((v) => ({
+                  event_type: v.eventType,
+                  details: v.details ?? {},
+                  timecreated: Math.floor(v.createdAt.getTime() / 1000),
+                })),
+              }),
+            },
+          );
+
+          if (res?.success) {
+            await this.db.attempt.update({
+              where: { id: att.id },
+              data: {
+                syncedToMoodle: true,
+                ...(res.record_id && res.record_id > 0
+                  ? { moodleAttemptId: res.record_id }
+                  : {}),
+              },
+            });
+            synced++;
+          } else {
+            failed++;
+          }
+        } catch (err) {
+          failed++;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (isMoodleUnreachableError(msg)) {
+            return { synced, failed, offline: true };
+          }
+        }
+      }
+
+      return { synced, failed, offline: false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        synced,
+        failed: failed + 1,
+        offline: isMoodleUnreachableError(msg),
+      };
+    }
+  }
+
+  public async getPendingOutboundCounts(): Promise<PendingOutboundCounts> {
+    const safeCount = async (fn?: () => Promise<number>): Promise<number> => {
+      if (!fn) return 0;
+      try {
+        return await fn();
+      } catch {
+        return 0;
+      }
+    };
+
+    const [subjects, classes, users, exams, questions, submittedAttempts] =
+      await Promise.all([
+        safeCount(
+          typeof this.db.subject?.count === "function"
+            ? () => this.db.subject.count({ where: { moodleCourseId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.classGroup?.count === "function"
+            ? () => this.db.classGroup.count({ where: { moodleId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.user?.count === "function"
+            ? () =>
+                this.db.user.count({
+                  where: { moodleUserId: null, isActive: true },
+                })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.exam?.count === "function"
+            ? () =>
+                this.db.exam.count({
+                  where: {
+                    OR: [
+                      { moodleCbtId: { lte: 0 } },
+                      { moodleCbtId: { gte: 900_000 } },
+                    ],
+                  },
+                })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.question?.count === "function"
+            ? () =>
+                this.db.question.count({ where: { moodleQuestionId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.attempt?.count === "function"
+            ? () =>
+                this.db.attempt.count({
+                  where: { status: "SUBMITTED", syncedToMoodle: false },
+                })
+            : undefined,
+        ),
+      ]);
+
+    return {
+      subjects,
+      classes,
+      users,
+      exams,
+      questions,
+      submittedAttempts,
+    };
+  }
+
   public async pushPendingLocalToMoodle(): Promise<void> {
     try {
-      const pendingSubjects = await this.db.subject.findMany({
-        where: { moodleCourseId: null },
-        take: 50,
-      });
-      for (const sub of pendingSubjects) {
-        const res = await this.pushSubjectToMoodle(sub);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingClasses = await this.db.classGroup.findMany({
-        where: { moodleId: null },
-        take: 50,
-      });
-      for (const cls of pendingClasses) {
-        const res = await this.pushClassToMoodle(cls);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingUsers = await this.db.user.findMany({
-        where: { moodleUserId: null, isActive: true },
-        take: 50,
-      });
-      for (const u of pendingUsers) {
-        const res = await this.pushStudentToMoodle(u);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingExams = await this.db.exam.findMany({
-        where: {
-          OR: [{ moodleCbtId: { lte: 0 } }, { moodleCbtId: { gte: 900_000 } }],
-        },
-        take: 50,
-      });
-      for (const exam of pendingExams) {
-        const res = await this.pushExamToMoodle(exam);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingQuestions = await this.db.question.findMany({
-        where: { moodleQuestionId: null },
-        take: 50,
-      });
-      for (const q of pendingQuestions) {
-        const options = Array.isArray(q.optionsJson)
-          ? (q.optionsJson as Array<{ text: string; isCorrect?: boolean }>)
-          : [];
-        const res = await this.pushQuestionToMoodle({
-          id: q.id,
-          moodleQuestionId: q.moodleQuestionId,
-          subject: q.subject,
-          code: q.code,
-          type: q.type,
-          stem: q.stem,
-          points: q.points,
-          tolerance: q.tolerance,
-          explanation: q.explanation,
-          options,
+      if (typeof this.db.subject?.findMany === "function") {
+        const pendingSubjects = await this.db.subject.findMany({
+          where: { moodleCourseId: null },
+          take: 50,
         });
-        if (!res.synced && res.error?.includes("fetch failed")) return;
+        for (const sub of pendingSubjects) {
+          const res = await this.pushSubjectToMoodle(sub);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
       }
+
+      if (typeof this.db.classGroup?.findMany === "function") {
+        const pendingClasses = await this.db.classGroup.findMany({
+          where: { moodleId: null },
+          take: 50,
+        });
+        for (const cls of pendingClasses) {
+          const res = await this.pushClassToMoodle(cls);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.user?.findMany === "function") {
+        const pendingUsers = await this.db.user.findMany({
+          where: { moodleUserId: null, isActive: true },
+          take: 50,
+        });
+        for (const u of pendingUsers) {
+          const res = await this.pushStudentToMoodle(u);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.exam?.findMany === "function") {
+        const pendingExams = await this.db.exam.findMany({
+          where: {
+            OR: [
+              { moodleCbtId: { lte: 0 } },
+              { moodleCbtId: { gte: 900_000 } },
+            ],
+          },
+          take: 50,
+        });
+        for (const exam of pendingExams) {
+          const res = await this.pushExamToMoodle(exam);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.question?.findMany === "function") {
+        const pendingQuestions = await this.db.question.findMany({
+          where: { moodleQuestionId: null },
+          take: 50,
+        });
+        for (const q of pendingQuestions) {
+          const options = Array.isArray(q.optionsJson)
+            ? (q.optionsJson as Array<{ text: string; isCorrect?: boolean }>)
+            : [];
+          const res = await this.pushQuestionToMoodle({
+            id: q.id,
+            moodleQuestionId: q.moodleQuestionId,
+            subject: q.subject,
+            code: q.code,
+            type: q.type,
+            stem: q.stem,
+            points: q.points,
+            tolerance: q.tolerance,
+            explanation: q.explanation,
+            options,
+          });
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      await this.pushPendingAttemptsToMoodle();
     } catch {
       // Never block inbound pull if outbound pre-push encounters offline Moodle
     }

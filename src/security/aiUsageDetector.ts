@@ -563,7 +563,7 @@ export function analyzeTextForAiSignals(
 
 /**
  * Detects desktop browser side-panels (Chrome Gemini side panel, AI extension sidebars,
- * docked DevTools) or split-screen layouts where an AI window sits beside the exam.
+ * docked DevTools), desktop split-screen, and mobile Android split-screen / floating windows.
  */
 export function checkWindowSidePanelOrSplitScreen(
   win: Window | undefined = typeof window !== "undefined" ? window : undefined,
@@ -573,14 +573,63 @@ export function checkWindowSidePanelOrSplitScreen(
   }
 
   const availWidth = win.screen.availWidth || 0;
+  const availHeight = win.screen.availHeight || 0;
   const outerWidth = win.outerWidth || 0;
+  const outerHeight = win.outerHeight || 0;
   const innerWidth = win.innerWidth || 0;
 
-  // Only apply desktop side-panel heuristic on desktop-sized screens (>= 1024px)
-  if (availWidth < 1024 || outerWidth <= 0 || innerWidth <= 0) {
+  if (availWidth <= 0 || outerWidth <= 0 || innerWidth <= 0) {
     return null;
   }
 
+  // A. Mobile / Tablet split-screen & floating-window checks (< 1024px)
+  if (availWidth < 1024) {
+    if (availHeight <= 0 || outerHeight <= 0) {
+      return null;
+    }
+
+    const screenLong = Math.max(availWidth, availHeight);
+    const screenShort = Math.min(availWidth, availHeight);
+    const winLong = Math.max(outerWidth, outerHeight);
+    const winShort = Math.min(outerWidth, outerHeight);
+
+    const activeEl = win.document?.activeElement;
+    const activeTag = activeEl?.tagName?.toUpperCase() || "";
+    const isEditableFocused =
+      activeTag === "INPUT" ||
+      activeTag === "TEXTAREA" ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable);
+
+    // 1. Mobile floating window / pop-up view (both dimensions noticeably shrunk)
+    if (winShort < screenShort * 0.82 && winLong < screenLong * 0.82) {
+      return {
+        signalType: "AI_SIDEBAR_OR_SPLIT_SCREEN",
+        summary:
+          "Jendela mengambang (floating window / pop-up view) terdeteksi pada perangkat mobile",
+        evidence: `outer=${outerWidth}x${outerHeight},avail=${availWidth}x${availHeight}`,
+        severity: "HIGH",
+        detectedAt: Date.now(),
+      };
+    }
+
+    // 2. Mobile split-screen (Android layar belah shrinks outer long axis below 70%;
+    // use stricter 52% threshold when an input/textarea is focused to avoid keyboard false alarms)
+    const splitThreshold = isEditableFocused ? 0.52 : 0.7;
+    if (winLong < screenLong * splitThreshold) {
+      return {
+        signalType: "AI_SIDEBAR_OR_SPLIT_SCREEN",
+        summary:
+          "Tampilan layar belah (split-screen) terdeteksi pada perangkat mobile",
+        evidence: `outer=${outerWidth}x${outerHeight},avail=${availWidth}x${availHeight},ratio=${(winLong / screenLong).toFixed(2)}`,
+        severity: "HIGH",
+        detectedAt: Date.now(),
+      };
+    }
+
+    return null;
+  }
+
+  // B. Desktop side-panel & split-screen checks (>= 1024px)
   // 1. Wide browser sidebar/side-panel (e.g. Chrome Ask Gemini Side Panel / Sider / Monica / DevTools)
   const sidebarWidth = outerWidth - innerWidth;
   if (sidebarWidth >= 280) {
@@ -745,6 +794,7 @@ export function attachAiUsageDetectors(options: AiDetectorOptions): () => void {
   document.addEventListener("paste", handlePaste, true);
   document.addEventListener("beforeinput", handleBeforeInput, true);
   window.addEventListener("resize", handleResize);
+  window.addEventListener("orientationchange", handleResize);
 
   return () => {
     observer.disconnect();
@@ -757,5 +807,6 @@ export function attachAiUsageDetectors(options: AiDetectorOptions): () => void {
     document.removeEventListener("paste", handlePaste, true);
     document.removeEventListener("beforeinput", handleBeforeInput, true);
     window.removeEventListener("resize", handleResize);
+    window.removeEventListener("orientationchange", handleResize);
   };
 }

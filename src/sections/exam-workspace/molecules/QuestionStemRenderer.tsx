@@ -29,10 +29,15 @@ export const QuestionStemRenderer: React.FC<QuestionStemRendererProps> =
     return (
       <div
         className={clsx(
-          "cbt-question-stem prose max-w-none text-slate-800 break-words",
+          "cbt-question-stem prose max-w-none text-slate-800 break-words select-none",
           fontSizeClasses[fontSize],
           className,
         )}
+        style={{
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+          userSelect: "none",
+        }}
         // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized with DOMPurify and KaTeX
         dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
       />
