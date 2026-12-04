@@ -77,7 +77,7 @@ export async function callMoodleApi<T = unknown>(
     params.action === "pull_courses" ||
     params.action === "pull_students" ||
     params.action === "pull_classes";
-  const timeoutMs = isAuthCheck ? 2500 : isBulkPull ? 90000 : 15000;
+  const timeoutMs = isAuthCheck ? 2500 : isBulkPull ? 300000 : 15000;
 
   let response: Response;
   try {
