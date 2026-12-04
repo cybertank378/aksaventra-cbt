@@ -3,11 +3,16 @@
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type FC, useEffect, useState } from "react";
-import type { QuestionItemDTO } from "@/modules/exams/domain/dto/ExamSnapshotDTO";
+import { vault } from "@/libs/dexieVault";
+import type {
+  ExamSnapshotDTO,
+  QuestionItemDTO,
+} from "@/modules/exams/domain/dto/ExamSnapshotDTO";
 import { useExamApi } from "@/modules/exams/presentation/useExamApi";
 import { useUsersApi } from "@/modules/users/presentation/useUsersApi";
 import Button from "@/shared-ui/component/Button";
 import Card from "@/shared-ui/component/Card";
+import { showWarningToast } from "@/shared-ui/component/Toast";
 import ExamWorkspaceView from "../organisms/ExamWorkspaceView";
 
 export interface ExamWorkspaceSectionProps {
@@ -97,40 +102,103 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
     }
 
     let isMounted = true;
+    const applySnapshot = (
+      snapshot: ExamSnapshotDTO,
+      targetExamId: string,
+      persistedTimeStart?: number,
+    ) => {
+      if (snapshot.examId) {
+        setResolvedExamId(String(snapshot.examId));
+      }
+      setQuestions(snapshot.questions);
+      setExamTitle(
+        snapshot.title || snapshot.courseName || `Ujian #${targetExamId}`,
+      );
+      if (snapshot.durationSeconds) {
+        setDurationSeconds(snapshot.durationSeconds);
+      }
+      if (persistedTimeStart && !initialTimeStartSec) {
+        setTimeStartSec(persistedTimeStart);
+      }
+      if (snapshot.serverTimestamp) {
+        const normalizedServerSec =
+          snapshot.serverTimestamp > 1_000_000_000_000
+            ? Math.floor(snapshot.serverTimestamp / 1000)
+            : snapshot.serverTimestamp;
+        setServerTimestampSec(normalizedServerSec);
+        if (!initialTimeStartSec && !persistedTimeStart) {
+          setTimeStartSec(normalizedServerSec);
+        }
+      }
+    };
+
     async function loadSnapshot() {
       setIsLoading(true);
       setErrorMessage(null);
+      const targetExamId = examId || queryExamId || attemptId;
       try {
-        const targetExamId = examId || queryExamId || attemptId;
         const snapshot = await fetchExamSnapshot(targetExamId);
         if (!isMounted) return;
 
         if (snapshot?.questions && snapshot.questions.length > 0) {
-          if (snapshot.examId) {
-            setResolvedExamId(String(snapshot.examId));
+          const existingMeta = await vault
+            .getAttemptMeta(attemptId)
+            .catch(() => undefined);
+          applySnapshot(snapshot, targetExamId, existingMeta?.timeStart);
+
+          // Persist snapshot & attempt metadata locally in IndexedDB for offline reload resilience
+          void vault.saveExamSnapshot(targetExamId, snapshot).catch(() => {});
+          if (snapshot.examId && String(snapshot.examId) !== targetExamId) {
+            void vault
+              .saveExamSnapshot(String(snapshot.examId), snapshot)
+              .catch(() => {});
           }
-          setQuestions(snapshot.questions);
-          setExamTitle(
-            snapshot.title || snapshot.courseName || `Ujian #${targetExamId}`,
-          );
-          if (snapshot.durationSeconds) {
-            setDurationSeconds(snapshot.durationSeconds);
-          }
-          if (snapshot.serverTimestamp) {
-            const normalizedServerSec =
-              snapshot.serverTimestamp > 1_000_000_000_000
-                ? Math.floor(snapshot.serverTimestamp / 1000)
-                : snapshot.serverTimestamp;
-            setServerTimestampSec(normalizedServerSec);
-            if (!initialTimeStartSec) {
-              setTimeStartSec(normalizedServerSec);
-            }
-          }
+          const normalizedServerSec = snapshot.serverTimestamp
+            ? snapshot.serverTimestamp > 1_000_000_000_000
+              ? Math.floor(snapshot.serverTimestamp / 1000)
+              : snapshot.serverTimestamp
+            : Math.floor(Date.now() / 1000);
+          void vault
+            .saveAttemptMeta({
+              attemptId,
+              examId: String(snapshot.examId || targetExamId),
+              timeStart:
+                initialTimeStartSec ||
+                existingMeta?.timeStart ||
+                normalizedServerSec,
+              durationSeconds:
+                snapshot.durationSeconds || initialDurationSeconds || 5400,
+              extraTimeSeconds,
+              maxStrikes: snapshot.maxStrikes || maxStrikes,
+              strikeCount: existingMeta?.strikeCount ?? 0,
+              status: existingMeta?.status ?? "IN_PROGRESS",
+              syncVersion: existingMeta?.syncVersion ?? 0,
+              lastServerTime: normalizedServerSec,
+            })
+            .catch(() => {});
         } else {
           setQuestions([]);
         }
       } catch (err) {
         if (!isMounted) return;
+
+        // Offline-first fallback: rehydrate cached exam snapshot from local IndexedDB vault
+        const cachedSnapshot = await vault
+          .getExamSnapshot<ExamSnapshotDTO>(targetExamId)
+          .catch(() => undefined);
+        const cachedMeta = await vault
+          .getAttemptMeta(attemptId)
+          .catch(() => undefined);
+
+        if (cachedSnapshot?.questions && cachedSnapshot.questions.length > 0) {
+          applySnapshot(cachedSnapshot, targetExamId, cachedMeta?.timeStart);
+          setServerTimestampSec(Math.floor(Date.now() / 1000));
+          showWarningToast(
+            "Mode offline aktif: naskah soal dimuat dari penyimpanan lokal perangkat.",
+          );
+          return;
+        }
+
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -154,7 +222,10 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
     examId,
     queryExamId,
     initialQuestions,
+    initialDurationSeconds,
     initialTimeStartSec,
+    extraTimeSeconds,
+    maxStrikes,
     fetchExamSnapshot,
   ]);
 

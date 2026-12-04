@@ -35,7 +35,10 @@ import {
 } from "@/security/quizFocusGuard";
 import Button from "@/shared-ui/component/Button";
 import Modal from "@/shared-ui/component/Modal";
-import { showWarningToast } from "@/shared-ui/component/Toast";
+import {
+  showSuccessToast,
+  showWarningToast,
+} from "@/shared-ui/component/Toast";
 import ServerTimerBadge from "../atoms/ServerTimerBadge";
 import SyncStatusBadge from "../atoms/SyncStatusBadge";
 import BlurGraceWarningBanner from "../molecules/BlurGraceWarningBanner";
@@ -90,8 +93,21 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
     setStrikeCount,
   } = useExamWorkspaceStore();
 
-  // Offline-first sync hook with periodic jittered flush
-  const { recordAnswer, submitWithFlush } = useAttemptSyncHook(attemptId);
+  // Offline-first sync hook with periodic jittered flush and auto-submit on reconnect
+  const {
+    recordAnswer,
+    loadLocalAnswers,
+    queueOfflineViolation,
+    submitWithFlush,
+  } = useAttemptSyncHook(attemptId, {
+    onAutoSubmitted: () => {
+      setShowOfflineReceipt(false);
+      showSuccessToast(
+        "Koneksi pulih! Jawaban ujian Anda berhasil dikirim otomatis ke server.",
+      );
+      router.replace(`/student/exam/${attemptId}/result`);
+    },
+  });
   const { recordViolation } = useAttemptApi();
   const lastViolationAtRef = useRef<Record<string, number>>({});
   const lastTextInputRef = useRef<Record<number, { len: number; ts: number }>>(
@@ -130,7 +146,8 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
           setLock(true);
         }
       } catch {
-        // Fallback to local enforcement when offline so anti-cheat still locks
+        // Queue violation locally for automatic sync on reconnect + enforce local strike lock
+        void queueOfflineViolation(eventType, durationMs, details);
         setStrikeCount(nextLocalStrikes);
         if (
           eventType === "DEVTOOLS_OPEN" ||
@@ -141,7 +158,14 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
         }
       }
     },
-    [attemptId, maxStrikes, recordViolation, setLock, setStrikeCount],
+    [
+      attemptId,
+      maxStrikes,
+      queueOfflineViolation,
+      recordViolation,
+      setLock,
+      setStrikeCount,
+    ],
   );
 
   // Enforce Chrome-only browser policy inside exam workspace
@@ -248,8 +272,9 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
     };
   }, [clearWarningTimer]);
 
-  // Initialize workspace store once on mount
+  // Initialize workspace store once on mount and hydrate saved local IndexedDB answers
   useEffect(() => {
+    let active = true;
     const questionOrder = questions.map((q) => q.questionId);
     initializeWorkspace({
       attemptId,
@@ -258,7 +283,31 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
       maxStrikes,
       isLocked: false,
     });
-  }, [attemptId, examId, questions, maxStrikes, initializeWorkspace]);
+
+    void loadLocalAnswers().then((localAnswers) => {
+      if (!active || Object.keys(localAnswers).length === 0) return;
+      useExamWorkspaceStore.setState((state) => {
+        if (state.attemptId !== attemptId) return state;
+        return {
+          answers: {
+            ...localAnswers,
+            ...state.answers,
+          },
+        };
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    attemptId,
+    examId,
+    questions,
+    maxStrikes,
+    initializeWorkspace,
+    loadLocalAnswers,
+  ]);
 
   // Attach exam browser guard focus, fullscreen, mobile anti-Touch-to-Search, clipboard, and shortcut listeners
   useEffect(() => {
@@ -817,6 +866,8 @@ export const ExamWorkspaceView: FC<ExamWorkspaceViewProps> = ({
         studentName={studentName}
         answersCount={Object.keys(answers).length}
         answersPayload={answers}
+        onRetrySubmit={handleSubmitExam}
+        isRetrying={isSubmitting}
         onClose={() => router.push("/student/lobby")}
       />
     </div>
