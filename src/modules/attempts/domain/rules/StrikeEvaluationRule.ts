@@ -22,7 +22,7 @@ export class StrikeEvaluationRule {
   public static evaluate(input: StrikeEvaluationInput): StrikeEvaluationResult {
     const { eventType, currentStrikeCount, maxStrikes, durationMs } = input;
 
-    // 1. DevTools Trap: Immediate lockdown, zero tolerance
+    // 1. DevTools Trap & Unsupported Browser: Immediate lockdown, zero tolerance
     if (eventType === "DEVTOOLS_OPEN") {
       return {
         strikeIncrement: Math.max(1, maxStrikes - currentStrikeCount),
@@ -31,6 +31,35 @@ export class StrikeEvaluationRule {
         shouldRecordLog: true,
         isGracePeriod: false,
         reason: "DevTools detection triggered immediate exam lockdown",
+      };
+    }
+
+    if (eventType === "UNSUPPORTED_BROWSER") {
+      return {
+        strikeIncrement: Math.max(1, maxStrikes - currentStrikeCount),
+        nextStrikeCount: Math.max(maxStrikes, currentStrikeCount + 1),
+        isLocked: true,
+        shouldRecordLog: true,
+        isGracePeriod: false,
+        reason:
+          "Browser selain Google Chrome tidak diizinkan untuk mengerjakan ujian",
+      };
+    }
+
+    // 1b. AI Usage Detection: Hard strike with immediate lockdown once maxStrikes reached
+    if (eventType === "AI_USAGE_DETECTED") {
+      const strikeIncrement = 1;
+      const nextStrikeCount = currentStrikeCount + strikeIncrement;
+      const isLocked = nextStrikeCount >= maxStrikes;
+      return {
+        strikeIncrement,
+        nextStrikeCount,
+        isLocked,
+        shouldRecordLog: true,
+        isGracePeriod: false,
+        reason: isLocked
+          ? `Indikasi penggunaan AI terdeteksi (${nextStrikeCount}/${maxStrikes}) - sesi ujian dikunci`
+          : `Indikasi penggunaan AI tercatat sebagai pelanggaran (${nextStrikeCount}/${maxStrikes})`,
       };
     }
 

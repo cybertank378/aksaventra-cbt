@@ -25,6 +25,8 @@ const VIOLATION_EVENT_LABELS: Record<string, string> = {
   FULLSCREEN_EXIT: "Keluar Layar Penuh",
   DEVTOOLS_OPEN: "Shortcut DevTools / Salin-Tempel",
   DEVTOOLS_SHORTCUT: "Shortcut DevTools / Salin-Tempel",
+  AI_USAGE_DETECTED: "Indikasi Penggunaan AI",
+  UNSUPPORTED_BROWSER: "Browser Tidak Diizinkan (Non-Chrome/Safari)",
 };
 
 const CHEATING_EVENT_TYPES = new Set([
@@ -32,6 +34,8 @@ const CHEATING_EVENT_TYPES = new Set([
   "FULLSCREEN_EXIT",
   "DEVTOOLS_OPEN",
   "DEVTOOLS_SHORTCUT",
+  "AI_USAGE_DETECTED",
+  "UNSUPPORTED_BROWSER",
 ]);
 
 function formatTime(iso: string): string {
@@ -181,23 +185,38 @@ export const ViolationMonitorList: FC<ViolationMonitorListProps> = ({
                       </span>
                     ) : (
                       <ul className="space-y-1 text-xs text-rose-800">
-                        {cheatingLogs.slice(0, 3).map((log, idx) => (
-                          <li
-                            key={log.id}
-                            className="flex items-center gap-1.5"
-                          >
-                            <span className="font-mono text-[10px] font-bold text-rose-600">
-                              #{idx + 1}
-                            </span>
-                            <span className="font-semibold">
-                              {VIOLATION_EVENT_LABELS[log.eventType] ||
-                                log.eventType}
-                            </span>
-                            <span className="font-mono text-[10px] text-slate-500">
-                              ({formatTime(log.createdAt)})
-                            </span>
-                          </li>
-                        ))}
+                        {cheatingLogs.slice(0, 3).map((log, idx) => {
+                          const originalType =
+                            typeof log.details?.originalEventType === "string"
+                              ? log.details.originalEventType
+                              : log.eventType;
+                          const summary =
+                            typeof log.details?.summary === "string"
+                              ? log.details.summary
+                              : null;
+
+                          return (
+                            <li key={log.id} className="space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[10px] font-bold text-rose-600">
+                                  #{idx + 1}
+                                </span>
+                                <span className="font-semibold">
+                                  {VIOLATION_EVENT_LABELS[originalType] ||
+                                    originalType}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-500">
+                                  ({formatTime(log.createdAt)})
+                                </span>
+                              </div>
+                              {summary && (
+                                <p className="pl-5 text-[11px] text-rose-700/90">
+                                  {summary}
+                                </p>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </TableCell>

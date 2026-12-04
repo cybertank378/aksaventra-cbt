@@ -47,6 +47,7 @@ function createSubjectsController() {
       name: "Matematika",
       shortName: "MTK",
       isVisible: true,
+      effectiveVisible: true,
       questionCount: 0,
       examCount: 0,
       gradeLevels: [],
@@ -58,6 +59,7 @@ function createSubjectsController() {
       name: data.name ?? "Matematika",
       shortName: data.shortName ?? "MTK",
       isVisible: data.isVisible ?? true,
+      effectiveVisible: data.isVisible ?? true,
       questionCount: 0,
       examCount: 0,
       gradeLevels: [],
@@ -65,6 +67,26 @@ function createSubjectsController() {
       updatedAt: "2026-11-27T00:00:00Z",
     })),
     delete: vi.fn().mockResolvedValue(true),
+    getAllCategories: vi.fn().mockResolvedValue([]),
+    createCategory: vi.fn().mockResolvedValue({
+      id: "cat-1",
+      moodleCategoryId: null,
+      name: "Tahun Ajaran 2026/2027",
+      idNumber: null,
+      parentId: null,
+      parentName: null,
+      parentVisible: true,
+      depth: 1,
+      isVisible: true,
+      effectiveVisible: true,
+      sortOrder: 0,
+      courseCount: 0,
+      subcategoryCount: 0,
+      createdAt: "2026-11-27T00:00:00Z",
+      updatedAt: "2026-11-27T00:00:00Z",
+    }),
+    updateCategory: vi.fn().mockResolvedValue(null),
+    deleteCategory: vi.fn().mockResolvedValue(true),
   };
 
   return {
@@ -175,7 +197,10 @@ describe("Subjects isVisible RBAC & Student Filtering", () => {
         ]),
       },
       subject: {
-        findMany: vi.fn().mockResolvedValue([{ name: "IPA Terpadu" }]),
+        findMany: vi.fn().mockResolvedValue([
+          { name: "Matematika", isVisible: true, category: null },
+          { name: "IPA Terpadu", isVisible: false, category: null },
+        ]),
       },
     };
 

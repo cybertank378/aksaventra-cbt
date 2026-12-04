@@ -301,13 +301,27 @@ export const StudentLobbyView: FC<StudentLobbyViewProps> = ({
             </p>
             <ul className="list-disc pl-4 space-y-1 text-slate-600">
               <li>
+                Perangkat <strong>Android dan Desktop non-Apple</strong> wajib
+                menggunakan <strong>Google Chrome resmi</strong>. Perangkat{" "}
+                <strong>Apple (iPhone/iPad/Mac)</strong> hanya diizinkan
+                menggunakan{" "}
+                <strong>Apple Safari atau Google Chrome resmi</strong>. Browser
+                bawaan lain (Samsung Internet, Mi Browser, OPPO/Vivo, Edge,
+                WebView) maupun browser pihak ketiga tidak diizinkan.
+              </li>
+              <li>
                 Ujian berlangsung dalam{" "}
                 <strong>mode layar penuh (fullscreen)</strong>. Keluar dari
                 layar penuh akan dicatat sebagai pelanggaran.
               </li>
               <li>
-                Dilarang membuka tab browser lain, berpindah jendela, atau
-                mengaktifkan Developer Tools (F12).
+                Dilarang membuka tab browser lain, berpindah jendela,
+                mengaktifkan Developer Tools (F12), atau menggunakan{" "}
+                <strong>
+                  ekstensi/asisten AI, split-screen, maupun tempel jawaban
+                  otomatis
+                </strong>
+                .
               </li>
               <li>
                 Jawaban otomatis disimpan secara berkala ke database lokal

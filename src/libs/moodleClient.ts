@@ -71,8 +71,13 @@ export async function callMoodleApi<T = unknown>(
 
   const isAuthCheck = params.action === "verify_user_credentials";
   const isBulkPull =
-    params.action === "pull_all" || params.action === "pull_questions";
-  const timeoutMs = isAuthCheck ? 2500 : isBulkPull ? 25000 : 10000;
+    params.action === "pull_all" ||
+    params.action === "pull_questions" ||
+    params.action === "pull_exams" ||
+    params.action === "pull_courses" ||
+    params.action === "pull_students" ||
+    params.action === "pull_classes";
+  const timeoutMs = isAuthCheck ? 2500 : isBulkPull ? 90000 : 15000;
 
   let response: Response;
   try {

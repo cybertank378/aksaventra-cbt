@@ -3,8 +3,10 @@ import { cleanHtmlForEditor } from "@/libs/htmlEditorUtils";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
 import type {
+  AttemptPushSummary,
   MoodlePullPayload,
   OutboundSyncResult,
+  PendingOutboundCounts,
   PushableSyncEntity,
   SyncEntityType,
 } from "../domain/dto/SyncDTO";
@@ -33,6 +35,29 @@ interface MoodleManageScheduleResponse {
   success: boolean;
   message: string;
   cbt_id?: number;
+}
+
+export function isMoodleUnreachableError(
+  errorMessage?: string | null,
+): boolean {
+  if (!errorMessage) return false;
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes("fetch failed") ||
+    lower.includes("econnrefused") ||
+    lower.includes("etimedout") ||
+    lower.includes("ehostunreach") ||
+    lower.includes("enotfound") ||
+    lower.includes("enetunreach") ||
+    lower.includes("econnreset") ||
+    lower.includes("socket hang up") ||
+    lower.includes("aborterror") ||
+    lower.includes("timeouterror") ||
+    lower.includes("timed out") ||
+    lower.includes("http error! status: 502") ||
+    lower.includes("http error! status: 503") ||
+    lower.includes("http error! status: 504")
+  );
 }
 
 const VALID_QUESTION_TYPES = new Set([
@@ -94,10 +119,71 @@ function stripPlainHtml(value?: string | null): string {
 }
 
 export class SyncRepository implements SyncRepositoryInterface {
+  private lastExamSyncErrors: string[] = [];
+
   constructor(
     private readonly db: PrismaClient = defaultPrisma,
     private readonly callMoodle: MoodleApiCaller = defaultCallMoodleApi,
   ) {}
+
+  public getLastExamSyncErrors(): string[] {
+    return [...this.lastExamSyncErrors];
+  }
+
+  /**
+   * Fallback reader using Moodle's built-in mod_quiz_get_quizzes_by_courses Web Service
+   * in case the remote Moodle server runs an older mod_cbt version before quiz mirroring.
+   */
+  public async pullMoodleQuizzesFallback(
+    courseIds: number[] = [],
+  ): Promise<NonNullable<MoodlePullPayload["exams"]>> {
+    try {
+      const params: Record<string, unknown> = {};
+      const validIds = courseIds.filter((id) => Number.isInteger(id) && id > 0);
+      validIds.forEach((cid, idx) => {
+        params[`courseids[${idx}]`] = cid;
+      });
+
+      const res = await this.callMoodle<{
+        quizzes?: Array<{
+          id?: number;
+          course?: number;
+          name?: string;
+          intro?: string;
+          timeopen?: number;
+          timeclose?: number;
+          timelimit?: number;
+        }>;
+      }>("mod_quiz_get_quizzes_by_courses", params);
+
+      if (!Array.isArray(res?.quizzes) || res.quizzes.length === 0) {
+        return [];
+      }
+
+      return res.quizzes
+        .filter((q) => Number(q.id) > 0 && Boolean(q.name?.trim()))
+        .map((q) => {
+          const quizId = Math.trunc(Number(q.id));
+          const duration = Math.trunc(Number(q.timelimit ?? 0));
+          return {
+            id: 500_000 + quizId,
+            course_id: Math.trunc(Number(q.course ?? 0)),
+            course_name: "",
+            title: String(q.name ?? "").trim(),
+            intro: typeof q.intro === "string" ? q.intro : "",
+            time_open: Math.trunc(Number(q.timeopen ?? 0)),
+            time_close: Math.trunc(Number(q.timeclose ?? 0)),
+            duration_seconds: duration > 0 ? duration : 5400,
+            max_strikes: 3,
+            moodle_quiz_id: quizId,
+            source_type: "quiz" as const,
+          };
+        });
+    } catch {
+      // Built-in mod_quiz_get_quizzes_by_courses may not be attached to mod_cbt_service
+      return [];
+    }
+  }
 
   public async pullFromMoodle(action: string): Promise<MoodlePullPayload> {
     const res = await this.callMoodle<MoodleSyncMasterResponse>(
@@ -120,6 +206,13 @@ export class SyncRepository implements SyncRepositoryInterface {
     objectId: number,
   ): Promise<void> {
     switch (entity) {
+      case "category":
+        if (typeof this.db.courseCategory?.deleteMany === "function") {
+          await this.db.courseCategory.deleteMany({
+            where: { moodleCategoryId: objectId },
+          });
+        }
+        break;
       case "course":
         await this.db.subject.deleteMany({
           where: { moodleCourseId: objectId },
@@ -162,6 +255,113 @@ export class SyncRepository implements SyncRepositoryInterface {
     }
   }
 
+  public async upsertCategories(
+    categories: NonNullable<MoodlePullPayload["categories"]>,
+  ): Promise<number> {
+    if (
+      categories.length === 0 ||
+      typeof this.db.courseCategory?.findFirst !== "function"
+    ) {
+      return 0;
+    }
+
+    // Sort by depth ASC so parent categories are always created before subcategories
+    const sorted = [...categories].sort(
+      (a, b) =>
+        (a.depth ?? 1) - (b.depth ?? 1) ||
+        (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+        a.id - b.id,
+    );
+
+    const uuidByMoodleId = new Map<number, string>();
+    if (typeof this.db.courseCategory.findMany === "function") {
+      try {
+        const existingAll = await this.db.courseCategory.findMany({
+          select: { id: true, moodleCategoryId: true },
+        });
+        for (const row of existingAll) {
+          if (row.moodleCategoryId !== null) {
+            uuidByMoodleId.set(row.moodleCategoryId, row.id);
+          }
+        }
+      } catch {
+        // Fallback to per-row lookup
+      }
+    }
+
+    let count = 0;
+    for (const cat of sorted) {
+      const moodleCatId = Math.trunc(Number(cat.id));
+      const name = truncateVarchar(String(cat.name ?? "").trim(), 190);
+      if (moodleCatId <= 0 || !name) continue;
+
+      const idNumber = cat.id_number?.trim()
+        ? truncateVarchar(cat.id_number.trim(), 190)
+        : null;
+      const parentMoodleId = Math.trunc(Number(cat.parent_id ?? 0));
+      const parentId =
+        parentMoodleId > 0
+          ? (uuidByMoodleId.get(parentMoodleId) ?? null)
+          : null;
+      const depth = Math.max(
+        1,
+        Math.trunc(Number(cat.depth ?? (parentId ? 2 : 1))),
+      );
+      const isVisible =
+        cat.is_visible === undefined
+          ? true
+          : cat.is_visible !== false &&
+            cat.is_visible !== 0 &&
+            String(cat.is_visible) !== "0";
+      const sortOrder = Math.trunc(Number(cat.sort_order ?? 0));
+
+      try {
+        let existing = await this.db.courseCategory.findFirst({
+          where: { moodleCategoryId: moodleCatId },
+        });
+        if (!existing) {
+          existing = await this.db.courseCategory.findFirst({
+            where: { name, parentId },
+          });
+        }
+
+        if (existing) {
+          const updated = await this.db.courseCategory.update({
+            where: { id: existing.id },
+            data: {
+              moodleCategoryId: moodleCatId,
+              name,
+              idNumber,
+              parentId,
+              depth,
+              isVisible,
+              sortOrder,
+            },
+          });
+          uuidByMoodleId.set(moodleCatId, updated.id);
+        } else {
+          const created = await this.db.courseCategory.create({
+            data: {
+              moodleCategoryId: moodleCatId,
+              name,
+              idNumber,
+              parentId,
+              depth,
+              isVisible,
+              sortOrder,
+            },
+          });
+          uuidByMoodleId.set(moodleCatId, created.id);
+        }
+        count++;
+      } catch {
+        // Ignore single failing category row so remaining hierarchy continues syncing
+      }
+    }
+
+    return count;
+  }
+
   public async upsertCourses(
     courses: NonNullable<MoodlePullPayload["courses"]>,
   ): Promise<number> {
@@ -170,11 +370,33 @@ export class SyncRepository implements SyncRepositoryInterface {
     type CachedSubject = {
       id: string;
       moodleCourseId: number | null;
+      courseIdNumber?: string | null;
       name: string;
       shortName: string | null;
       description: string | null;
       isVisible?: boolean;
+      categoryId?: string | null;
     };
+
+    const categoryUuidByMoodleId = new Map<number, string>();
+    if (
+      courses.length > 0 &&
+      typeof this.db.courseCategory?.findMany === "function"
+    ) {
+      try {
+        const catRows = await this.db.courseCategory.findMany({
+          where: { moodleCategoryId: { not: null } },
+          select: { id: true, moodleCategoryId: true },
+        });
+        for (const cr of catRows) {
+          if (cr.moodleCategoryId !== null) {
+            categoryUuidByMoodleId.set(cr.moodleCategoryId, cr.id);
+          }
+        }
+      } catch {
+        // Ignore when CourseCategory table is not yet migrated
+      }
+    }
 
     const existingByMoodleId = new Map<number, CachedSubject>();
     const existingByName = new Map<string, CachedSubject>();
@@ -185,10 +407,12 @@ export class SyncRepository implements SyncRepositoryInterface {
         select: {
           id: true,
           moodleCourseId: true,
+          courseIdNumber: true,
           name: true,
           shortName: true,
           description: true,
           isVisible: true,
+          categoryId: true,
         },
       });
       for (const s of existingSubjects) {
@@ -235,6 +459,13 @@ export class SyncRepository implements SyncRepositoryInterface {
       const shortName = c.short_name?.trim()
         ? truncateVarchar(c.short_name.trim(), 190)
         : null;
+      const courseIdNumber = c.course_id_number?.trim()
+        ? truncateVarchar(c.course_id_number.trim(), 190)
+        : null;
+      const resolvedCategoryId =
+        c.category_id && c.category_id > 0
+          ? (categoryUuidByMoodleId.get(c.category_id) ?? null)
+          : null;
       const cleanDescription =
         typeof c.description === "string"
           ? truncateVarchar(stripPlainHtml(c.description), 190) || null
@@ -289,6 +520,14 @@ export class SyncRepository implements SyncRepositoryInterface {
 
       if (existing) {
         const nextShortName = shortName || existing.shortName;
+        const nextCourseIdNumber =
+          c.course_id_number !== undefined
+            ? courseIdNumber
+            : (existing.courseIdNumber ?? null);
+        const nextCategoryId =
+          resolvedCategoryId !== null
+            ? resolvedCategoryId
+            : (existing.categoryId ?? null);
         const nextDescription = cleanDescription ?? existing.description;
         const currentVisible = existing.isVisible ?? true;
         const nextVisible =
@@ -297,6 +536,8 @@ export class SyncRepository implements SyncRepositoryInterface {
           existing.moodleCourseId === c.id &&
           existing.name === resolvedName &&
           existing.shortName === nextShortName &&
+          (existing.courseIdNumber ?? null) === nextCourseIdNumber &&
+          (existing.categoryId ?? null) === nextCategoryId &&
           existing.description === nextDescription &&
           currentVisible === nextVisible;
 
@@ -309,6 +550,12 @@ export class SyncRepository implements SyncRepositoryInterface {
               shortName: nextShortName,
               description: nextDescription,
               isVisible: nextVisible,
+              ...(nextCourseIdNumber !== null
+                ? { courseIdNumber: nextCourseIdNumber }
+                : {}),
+              ...(nextCategoryId !== null
+                ? { categoryId: nextCategoryId }
+                : {}),
             },
           });
 
@@ -336,10 +583,12 @@ export class SyncRepository implements SyncRepositoryInterface {
             const updatedRecord: CachedSubject = {
               id: existing.id,
               moodleCourseId: c.id,
+              courseIdNumber: nextCourseIdNumber,
               name: resolvedName,
               shortName: nextShortName,
               description: nextDescription,
               isVisible: nextVisible,
+              categoryId: nextCategoryId,
             };
             existingByMoodleId.set(c.id, updatedRecord);
             existingByName.set(resolvedName.toLowerCase(), updatedRecord);
@@ -354,6 +603,10 @@ export class SyncRepository implements SyncRepositoryInterface {
             shortName,
             description: cleanDescription,
             isVisible: createdVisible,
+            ...(courseIdNumber !== null ? { courseIdNumber } : {}),
+            ...(resolvedCategoryId !== null
+              ? { categoryId: resolvedCategoryId }
+              : {}),
           },
         });
         if (hasBulkSubjectLookup && created?.id) {
@@ -586,56 +839,281 @@ export class SyncRepository implements SyncRepositoryInterface {
     exams: NonNullable<MoodlePullPayload["exams"]>,
   ): Promise<number> {
     let count = 0;
-    for (const e of exams) {
-      if (!e.id || !e.title) continue;
+    this.lastExamSyncErrors = [];
 
-      const timeOpen = new Date(
-        (e.time_open || Math.floor(Date.now() / 1000)) * 1000,
-      );
-      const timeClose = new Date(
-        (e.time_close || Math.floor(Date.now() / 1000) + 86400) * 1000,
-      );
-      const tokenExpiry = new Date(
-        (e.token_expiry || Math.floor(Date.now() / 1000) + 900) * 1000,
-      );
-
-      const existing = await this.db.exam.findUnique({
-        where: { moodleCbtId: e.id },
-      });
-
-      if (existing) {
-        await this.db.exam.update({
-          where: { id: existing.id },
-          data: {
-            title: e.title,
-            courseName: e.course_name || existing.courseName,
-            durationSeconds: e.duration_seconds || existing.durationSeconds,
-            maxStrikes: e.max_strikes || existing.maxStrikes,
-            activeToken: e.active_token || existing.activeToken,
-            tokenExpiresAt: tokenExpiry,
-            timeOpen,
-            timeClose,
-          },
+    // Resolve course_id -> synced Subject.name (preserves disambiguated names across categories)
+    const courseNameByMoodleId = new Map<number, string>();
+    if (typeof this.db.subject?.findMany === "function" && exams.length > 0) {
+      try {
+        const subjectRows = await this.db.subject.findMany({
+          where: { moodleCourseId: { not: null } },
+          select: { moodleCourseId: true, name: true },
         });
-      } else {
-        await this.db.exam.create({
-          data: {
-            moodleCbtId: e.id,
-            title: e.title,
-            courseName: e.course_name || "Mata Pelajaran",
-            durationSeconds: e.duration_seconds || 7200,
-            maxStrikes: e.max_strikes || 3,
-            sebRequired: false,
-            activeToken: e.active_token || "CBT001",
-            tokenExpiresAt: tokenExpiry,
-            questionsJson: [] as unknown as Prisma.InputJsonValue,
-            answerKeysJson: {} as unknown as Prisma.InputJsonValue,
-            timeOpen,
-            timeClose,
-          },
-        });
+        for (const sub of subjectRows) {
+          if (sub.moodleCourseId !== null && sub.name?.trim()) {
+            courseNameByMoodleId.set(sub.moodleCourseId, sub.name.trim());
+          }
+        }
+      } catch {
+        // Fallback gracefully to incoming course_name
       }
-      count++;
+    }
+
+    // Batch-load referenced Moodle questions so synced Moodle Quizzes immediately populate questionsJson
+    const allMoodleQuestionIds = new Set<number>();
+    for (const e of exams) {
+      if (Array.isArray(e.question_ids)) {
+        for (const qid of e.question_ids) {
+          if (Number.isFinite(qid) && qid > 0) {
+            allMoodleQuestionIds.add(qid);
+          }
+        }
+      }
+    }
+
+    type SyncedQuestionRow = {
+      moodleQuestionId: number | null;
+      type: string;
+      stem: string;
+      points: number;
+      optionsJson: unknown;
+    };
+    const questionByMoodleId = new Map<number, SyncedQuestionRow>();
+    if (
+      allMoodleQuestionIds.size > 0 &&
+      typeof this.db.question?.findMany === "function"
+    ) {
+      try {
+        const qRows = await this.db.question.findMany({
+          where: {
+            moodleQuestionId: { in: Array.from(allMoodleQuestionIds) },
+          },
+          select: {
+            moodleQuestionId: true,
+            type: true,
+            stem: true,
+            points: true,
+            optionsJson: true,
+          },
+        });
+        for (const qr of qRows) {
+          if (qr.moodleQuestionId !== null) {
+            questionByMoodleId.set(qr.moodleQuestionId, qr);
+          }
+        }
+      } catch {
+        // Fallback gracefully if question lookup is unavailable
+      }
+    }
+
+    const toSnapshotQuestionType = (
+      rawType: string,
+    ):
+      | "multichoice_single"
+      | "multichoice_multi"
+      | "truefalse"
+      | "shortanswer"
+      | "numerical"
+      | "match"
+      | "essay" => {
+      switch (rawType.toLowerCase()) {
+        case "mcma":
+        case "multichoice_multi":
+          return "multichoice_multi";
+        case "truefalse":
+          return "truefalse";
+        case "shortanswer":
+          return "shortanswer";
+        case "numerical":
+          return "numerical";
+        case "matching":
+        case "match":
+          return "match";
+        case "essay":
+          return "essay";
+        default:
+          return "multichoice_single";
+      }
+    };
+
+    const buildExamQuestions = (questionIds?: number[]) => {
+      if (!Array.isArray(questionIds) || questionIds.length === 0) {
+        return null;
+      }
+
+      const items: Array<{
+        slot: number;
+        questionId: number;
+        type: string;
+        stemHtml: string;
+        points: number;
+        options: Array<{ key: string; html: string }>;
+      }> = [];
+      const answerKeys: Record<string, string> = {};
+      let slot = 1;
+
+      for (const mqid of questionIds) {
+        const q = questionByMoodleId.get(mqid);
+        if (!q || q.moodleQuestionId === null) continue;
+
+        const mappedType = toSnapshotQuestionType(q.type);
+        const rawOpts = Array.isArray(q.optionsJson)
+          ? (q.optionsJson as Array<{
+              label?: string;
+              text?: string;
+              isCorrect?: boolean;
+            }>)
+          : [];
+        const options = rawOpts.map((opt, idx) => ({
+          key: opt.label || String.fromCharCode(65 + idx),
+          html: opt.text || "",
+        }));
+
+        const correctKeys = rawOpts
+          .map((opt, idx) =>
+            opt.isCorrect ? opt.label || String.fromCharCode(65 + idx) : null,
+          )
+          .filter((k): k is string => Boolean(k));
+
+        items.push({
+          slot: slot++,
+          questionId: q.moodleQuestionId,
+          type: mappedType,
+          stemHtml: q.stem,
+          points: q.points || 1,
+          options,
+        });
+
+        if (mappedType === "multichoice_multi") {
+          answerKeys[String(q.moodleQuestionId)] = correctKeys.join(",");
+        } else if (correctKeys.length > 0) {
+          answerKeys[String(q.moodleQuestionId)] = correctKeys[0];
+        }
+      }
+
+      if (items.length === 0) {
+        return null;
+      }
+
+      return { items, answerKeys };
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const toSafeInt = (val: unknown, fallback: number): number => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.trunc(n) : fallback;
+    };
+
+    for (const e of exams) {
+      const moodleCbtId = toSafeInt(e.id, 0);
+      if (moodleCbtId <= 0 || !e.title) continue;
+
+      const safeTitle = truncateVarchar(String(e.title).trim(), 190);
+      if (!safeTitle) continue;
+
+      const courseId = toSafeInt(e.course_id, 0);
+      const resolvedCourseName = truncateVarchar(
+        (courseId > 0 ? courseNameByMoodleId.get(courseId) : undefined) ||
+          e.course_name?.trim() ||
+          "Mata Pelajaran",
+        190,
+      );
+
+      const rawOpenSec = toSafeInt(e.time_open, 0);
+      const rawCloseSec = toSafeInt(e.time_close, 0);
+      const openSec = rawOpenSec > 0 ? rawOpenSec : nowSec;
+      const closeSec =
+        rawCloseSec > 0 ? rawCloseSec : Math.max(nowSec, openSec) + 86400;
+      const timeOpen = new Date(openSec * 1000);
+      const timeClose = new Date(closeSec * 1000);
+      const rawTokenExp = toSafeInt(e.token_expiry, 0);
+      const tokenExpiry = new Date(
+        (rawTokenExp > 0 ? rawTokenExp : nowSec + 900) * 1000,
+      );
+      const durationSec = toSafeInt(e.duration_seconds, 0);
+      const maxStrikes = Math.max(1, toSafeInt(e.max_strikes, 3));
+      const safeToken = truncateVarchar(
+        (e.active_token?.trim() || "CBT001").toUpperCase(),
+        10,
+      );
+      const builtQuestions = buildExamQuestions(e.question_ids);
+
+      const saveExamRecord = async (includeQuestions: boolean) => {
+        const existing = await this.db.exam.findUnique({
+          where: { moodleCbtId },
+        });
+
+        if (existing) {
+          await this.db.exam.update({
+            where: { id: existing.id },
+            data: {
+              title: safeTitle,
+              courseName: resolvedCourseName || existing.courseName,
+              durationSeconds:
+                durationSec > 0 ? durationSec : existing.durationSeconds,
+              maxStrikes: maxStrikes || existing.maxStrikes,
+              activeToken: e.active_token?.trim()
+                ? safeToken
+                : existing.activeToken,
+              tokenExpiresAt: tokenExpiry,
+              timeOpen,
+              timeClose,
+              ...(includeQuestions && builtQuestions
+                ? {
+                    questionsJson:
+                      builtQuestions.items as unknown as Prisma.InputJsonValue,
+                    answerKeysJson:
+                      builtQuestions.answerKeys as unknown as Prisma.InputJsonValue,
+                  }
+                : {}),
+            },
+          });
+        } else {
+          await this.db.exam.create({
+            data: {
+              moodleCbtId,
+              title: safeTitle,
+              courseName: resolvedCourseName,
+              durationSeconds: durationSec > 0 ? durationSec : 5400,
+              maxStrikes,
+              sebRequired: false,
+              activeToken: safeToken,
+              tokenExpiresAt: tokenExpiry,
+              questionsJson: (includeQuestions && builtQuestions
+                ? builtQuestions.items
+                : []) as unknown as Prisma.InputJsonValue,
+              answerKeysJson: (includeQuestions && builtQuestions
+                ? builtQuestions.answerKeys
+                : {}) as unknown as Prisma.InputJsonValue,
+              timeOpen,
+              timeClose,
+            },
+          });
+        }
+      };
+
+      try {
+        await saveExamRecord(true);
+        count++;
+      } catch (primaryErr) {
+        // Retry without oversized inline questionsJson (e.g. MariaDB max_allowed_packet on base64 images)
+        // so one heavy quiz never aborts syncing all remaining exams.
+        if (builtQuestions) {
+          try {
+            await saveExamRecord(false);
+            count++;
+            continue;
+          } catch (retryErr) {
+            this.lastExamSyncErrors.push(
+              `Exam #${moodleCbtId} (${safeTitle}): ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
+            );
+            continue;
+          }
+        }
+        this.lastExamSyncErrors.push(
+          `Exam #${moodleCbtId} (${safeTitle}): ${primaryErr instanceof Error ? primaryErr.message : String(primaryErr)}`,
+        );
+      }
     }
     return count;
   }
@@ -956,15 +1434,121 @@ export class SyncRepository implements SyncRepositoryInterface {
     }
   }
 
+  public async pushCategoryToMoodle(input: {
+    id: string;
+    moodleCategoryId?: number | null;
+    name: string;
+    idNumber?: string | null;
+    parentId?: string | null;
+    parentMoodleId?: number | null;
+    isVisible?: boolean;
+  }): Promise<OutboundSyncResult> {
+    try {
+      let parentMoodleId = input.parentMoodleId ?? 0;
+      if (
+        parentMoodleId <= 0 &&
+        input.parentId &&
+        typeof this.db.courseCategory?.findUnique === "function"
+      ) {
+        const parentCat = await this.db.courseCategory.findUnique({
+          where: { id: input.parentId },
+        });
+        if (parentCat) {
+          if (parentCat.moodleCategoryId && parentCat.moodleCategoryId > 0) {
+            parentMoodleId = parentCat.moodleCategoryId;
+          } else {
+            const pushedParent = await this.pushCategoryToMoodle({
+              id: parentCat.id,
+              moodleCategoryId: parentCat.moodleCategoryId,
+              name: parentCat.name,
+              idNumber: parentCat.idNumber,
+              parentId: parentCat.parentId,
+              isVisible: parentCat.isVisible,
+            });
+            parentMoodleId = pushedParent.moodleId ?? 0;
+          }
+        }
+      }
+
+      const res = await this.callMoodle<MoodleSyncMasterResponse>(
+        "mod_cbt_sync_master",
+        {
+          action: "push_category",
+          payload: JSON.stringify({
+            moodle_category_id: input.moodleCategoryId ?? 0,
+            name: input.name,
+            id_number: input.idNumber ?? "",
+            parent_moodle_id: parentMoodleId,
+            ...(input.isVisible !== undefined
+              ? { is_visible: input.isVisible }
+              : {}),
+          }),
+        },
+      );
+
+      if (
+        res?.record_id &&
+        res.record_id > 0 &&
+        typeof this.db.courseCategory?.update === "function"
+      ) {
+        await this.db.courseCategory.update({
+          where: { id: input.id },
+          data: { moodleCategoryId: res.record_id },
+        });
+      }
+
+      return { synced: Boolean(res?.success), moodleId: res?.record_id };
+    } catch (err) {
+      return {
+        synced: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to push category to Moodle",
+      };
+    }
+  }
+
   public async pushSubjectToMoodle(input: {
     id: string;
     moodleCourseId?: number | null;
+    courseIdNumber?: string | null;
+    categoryId?: string | null;
+    moodleCategoryId?: number | null;
+    parentCategoryName?: string | null;
+    subcategoryName?: string | null;
     name: string;
     shortName?: string | null;
     description?: string | null;
     isVisible?: boolean;
   }): Promise<OutboundSyncResult> {
     try {
+      let moodleCategoryId = input.moodleCategoryId ?? 0;
+      if (
+        moodleCategoryId <= 0 &&
+        input.categoryId &&
+        typeof this.db.courseCategory?.findUnique === "function"
+      ) {
+        const cat = await this.db.courseCategory
+          .findUnique({ where: { id: input.categoryId } })
+          .catch(() => null);
+        if (cat) {
+          if (cat.moodleCategoryId && cat.moodleCategoryId > 0) {
+            moodleCategoryId = cat.moodleCategoryId;
+          } else {
+            const pushedCat = await this.pushCategoryToMoodle({
+              id: cat.id,
+              moodleCategoryId: cat.moodleCategoryId,
+              name: cat.name,
+              idNumber: cat.idNumber,
+              parentId: cat.parentId,
+              isVisible: cat.isVisible,
+            });
+            moodleCategoryId = pushedCat.moodleId ?? 0;
+          }
+        }
+      }
+
       const res = await this.callMoodle<MoodleSyncMasterResponse>(
         "mod_cbt_sync_master",
         {
@@ -973,6 +1557,18 @@ export class SyncRepository implements SyncRepositoryInterface {
             moodle_course_id: input.moodleCourseId ?? 0,
             name: input.name,
             short_name: input.shortName ?? "",
+            ...(input.courseIdNumber !== undefined
+              ? { course_id_number: input.courseIdNumber ?? "" }
+              : {}),
+            ...(moodleCategoryId > 0
+              ? { moodle_category_id: moodleCategoryId }
+              : {}),
+            ...(input.parentCategoryName
+              ? { parent_category_name: input.parentCategoryName }
+              : {}),
+            ...(input.subcategoryName
+              ? { subcategory_name: input.subcategoryName }
+              : {}),
             description: input.description ?? "",
             ...(input.isVisible !== undefined
               ? { is_visible: input.isVisible }
@@ -1196,7 +1792,7 @@ export class SyncRepository implements SyncRepositoryInterface {
   }
 
   public async deleteEntityInMoodle(
-    entity: "course" | "cohort" | "user" | "cbt" | "question",
+    entity: "category" | "course" | "cohort" | "user" | "cbt" | "question",
     moodleId: number,
   ): Promise<OutboundSyncResult> {
     if (!moodleId || moodleId <= 0) {
@@ -1276,68 +1872,311 @@ export class SyncRepository implements SyncRepositoryInterface {
     }
   }
 
+  public async pushPendingAttemptsToMoodle(): Promise<AttemptPushSummary> {
+    let synced = 0;
+    let failed = 0;
+
+    if (typeof this.db.attempt?.findMany !== "function") {
+      return { synced: 0, failed: 0, offline: false };
+    }
+
+    try {
+      const pendingAttempts = await this.db.attempt.findMany({
+        where: {
+          status: "SUBMITTED",
+          syncedToMoodle: false,
+        },
+        include: {
+          exam: {
+            select: {
+              id: true,
+              moodleCbtId: true,
+              title: true,
+              courseName: true,
+              durationSeconds: true,
+              maxStrikes: true,
+              activeToken: true,
+              timeOpen: true,
+              timeClose: true,
+            },
+          },
+          user: {
+            select: {
+              id: true,
+              moodleUserId: true,
+              username: true,
+              fullName: true,
+              role: true,
+              classGroupId: true,
+              isActive: true,
+            },
+          },
+          violationLogs: {
+            select: {
+              eventType: true,
+              details: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+        orderBy: { finishedAt: "asc" },
+        take: 50,
+      });
+
+      for (const att of pendingAttempts) {
+        let moodleCbtId = att.exam?.moodleCbtId ?? 0;
+        if (att.exam && (moodleCbtId <= 0 || moodleCbtId >= 900_000)) {
+          const examPush = await this.pushExamToMoodle({
+            id: att.exam.id,
+            moodleCbtId: att.exam.moodleCbtId,
+            title: att.exam.title,
+            courseName: att.exam.courseName,
+            durationSeconds: att.exam.durationSeconds,
+            maxStrikes: att.exam.maxStrikes,
+            activeToken: att.exam.activeToken,
+            timeOpen: att.exam.timeOpen,
+            timeClose: att.exam.timeClose,
+          });
+          if (!examPush.synced && isMoodleUnreachableError(examPush.error)) {
+            return { synced, failed: failed + 1, offline: true };
+          }
+          if (examPush.moodleId && examPush.moodleId > 0) {
+            moodleCbtId = examPush.moodleId;
+          }
+        }
+
+        let moodleUserId = att.user?.moodleUserId ?? 0;
+        if (att.user && moodleUserId <= 0) {
+          const userPush = await this.pushStudentToMoodle({
+            id: att.user.id,
+            moodleUserId: att.user.moodleUserId,
+            username: att.user.username,
+            fullName: att.user.fullName,
+            role: att.user.role,
+            classGroupId: att.user.classGroupId,
+            isActive: att.user.isActive,
+          });
+          if (!userPush.synced && isMoodleUnreachableError(userPush.error)) {
+            return { synced, failed: failed + 1, offline: true };
+          }
+          if (userPush.moodleId && userPush.moodleId > 0) {
+            moodleUserId = userPush.moodleId;
+          }
+        }
+
+        try {
+          const finishDate = att.finishedAt ?? att.updatedAt ?? new Date();
+          const res = await this.callMoodle<MoodleSyncMasterResponse>(
+            "mod_cbt_sync_master",
+            {
+              action: "push_attempt_result",
+              payload: JSON.stringify({
+                moodle_attempt_id: att.moodleAttemptId ?? 0,
+                moodle_cbt_id: moodleCbtId,
+                exam_title: att.exam?.title ?? "",
+                moodle_user_id: moodleUserId,
+                username: att.user?.username ?? "",
+                status: att.status,
+                timestart: Math.floor(att.startedAt.getTime() / 1000),
+                timefinish: Math.floor(finishDate.getTime() / 1000),
+                extra_time: att.extraTimeSeconds,
+                strike_count: att.strikeCount,
+                device_hash: att.deviceHash,
+                ip_address: att.ipAddress,
+                question_order: att.questionOrder ?? [],
+                answers_json: att.answersJson ?? {},
+                sync_version: att.syncVersion,
+                sumgrades: att.finalScore ?? 0,
+                violation_logs: (att.violationLogs ?? []).map((v) => ({
+                  event_type: v.eventType,
+                  details: v.details ?? {},
+                  timecreated: Math.floor(v.createdAt.getTime() / 1000),
+                })),
+              }),
+            },
+          );
+
+          if (res?.success) {
+            await this.db.attempt.update({
+              where: { id: att.id },
+              data: {
+                syncedToMoodle: true,
+                ...(res.record_id && res.record_id > 0
+                  ? { moodleAttemptId: res.record_id }
+                  : {}),
+              },
+            });
+            synced++;
+          } else {
+            failed++;
+          }
+        } catch (err) {
+          failed++;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (isMoodleUnreachableError(msg)) {
+            return { synced, failed, offline: true };
+          }
+        }
+      }
+
+      return { synced, failed, offline: false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        synced,
+        failed: failed + 1,
+        offline: isMoodleUnreachableError(msg),
+      };
+    }
+  }
+
+  public async getPendingOutboundCounts(): Promise<PendingOutboundCounts> {
+    const safeCount = async (fn?: () => Promise<number>): Promise<number> => {
+      if (!fn) return 0;
+      try {
+        return await fn();
+      } catch {
+        return 0;
+      }
+    };
+
+    const [subjects, classes, users, exams, questions, submittedAttempts] =
+      await Promise.all([
+        safeCount(
+          typeof this.db.subject?.count === "function"
+            ? () => this.db.subject.count({ where: { moodleCourseId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.classGroup?.count === "function"
+            ? () => this.db.classGroup.count({ where: { moodleId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.user?.count === "function"
+            ? () =>
+                this.db.user.count({
+                  where: { moodleUserId: null, isActive: true },
+                })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.exam?.count === "function"
+            ? () =>
+                this.db.exam.count({
+                  where: {
+                    OR: [
+                      { moodleCbtId: { lte: 0 } },
+                      { moodleCbtId: { gte: 900_000 } },
+                    ],
+                  },
+                })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.question?.count === "function"
+            ? () =>
+                this.db.question.count({ where: { moodleQuestionId: null } })
+            : undefined,
+        ),
+        safeCount(
+          typeof this.db.attempt?.count === "function"
+            ? () =>
+                this.db.attempt.count({
+                  where: { status: "SUBMITTED", syncedToMoodle: false },
+                })
+            : undefined,
+        ),
+      ]);
+
+    return {
+      subjects,
+      classes,
+      users,
+      exams,
+      questions,
+      submittedAttempts,
+    };
+  }
+
   public async pushPendingLocalToMoodle(): Promise<void> {
     try {
-      const pendingSubjects = await this.db.subject.findMany({
-        where: { moodleCourseId: null },
-        take: 50,
-      });
-      for (const sub of pendingSubjects) {
-        const res = await this.pushSubjectToMoodle(sub);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingClasses = await this.db.classGroup.findMany({
-        where: { moodleId: null },
-        take: 50,
-      });
-      for (const cls of pendingClasses) {
-        const res = await this.pushClassToMoodle(cls);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingUsers = await this.db.user.findMany({
-        where: { moodleUserId: null, isActive: true },
-        take: 50,
-      });
-      for (const u of pendingUsers) {
-        const res = await this.pushStudentToMoodle(u);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingExams = await this.db.exam.findMany({
-        where: {
-          OR: [{ moodleCbtId: { lte: 0 } }, { moodleCbtId: { gte: 900_000 } }],
-        },
-        take: 50,
-      });
-      for (const exam of pendingExams) {
-        const res = await this.pushExamToMoodle(exam);
-        if (!res.synced && res.error?.includes("fetch failed")) return;
-      }
-
-      const pendingQuestions = await this.db.question.findMany({
-        where: { moodleQuestionId: null },
-        take: 50,
-      });
-      for (const q of pendingQuestions) {
-        const options = Array.isArray(q.optionsJson)
-          ? (q.optionsJson as Array<{ text: string; isCorrect?: boolean }>)
-          : [];
-        const res = await this.pushQuestionToMoodle({
-          id: q.id,
-          moodleQuestionId: q.moodleQuestionId,
-          subject: q.subject,
-          code: q.code,
-          type: q.type,
-          stem: q.stem,
-          points: q.points,
-          tolerance: q.tolerance,
-          explanation: q.explanation,
-          options,
+      if (typeof this.db.subject?.findMany === "function") {
+        const pendingSubjects = await this.db.subject.findMany({
+          where: { moodleCourseId: null },
+          take: 50,
         });
-        if (!res.synced && res.error?.includes("fetch failed")) return;
+        for (const sub of pendingSubjects) {
+          const res = await this.pushSubjectToMoodle(sub);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
       }
+
+      if (typeof this.db.classGroup?.findMany === "function") {
+        const pendingClasses = await this.db.classGroup.findMany({
+          where: { moodleId: null },
+          take: 50,
+        });
+        for (const cls of pendingClasses) {
+          const res = await this.pushClassToMoodle(cls);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.user?.findMany === "function") {
+        const pendingUsers = await this.db.user.findMany({
+          where: { moodleUserId: null, isActive: true },
+          take: 50,
+        });
+        for (const u of pendingUsers) {
+          const res = await this.pushStudentToMoodle(u);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.exam?.findMany === "function") {
+        const pendingExams = await this.db.exam.findMany({
+          where: {
+            OR: [
+              { moodleCbtId: { lte: 0 } },
+              { moodleCbtId: { gte: 900_000 } },
+            ],
+          },
+          take: 50,
+        });
+        for (const exam of pendingExams) {
+          const res = await this.pushExamToMoodle(exam);
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      if (typeof this.db.question?.findMany === "function") {
+        const pendingQuestions = await this.db.question.findMany({
+          where: { moodleQuestionId: null },
+          take: 50,
+        });
+        for (const q of pendingQuestions) {
+          const options = Array.isArray(q.optionsJson)
+            ? (q.optionsJson as Array<{ text: string; isCorrect?: boolean }>)
+            : [];
+          const res = await this.pushQuestionToMoodle({
+            id: q.id,
+            moodleQuestionId: q.moodleQuestionId,
+            subject: q.subject,
+            code: q.code,
+            type: q.type,
+            stem: q.stem,
+            points: q.points,
+            tolerance: q.tolerance,
+            explanation: q.explanation,
+            options,
+          });
+          if (!res.synced && isMoodleUnreachableError(res.error)) return;
+        }
+      }
+
+      await this.pushPendingAttemptsToMoodle();
     } catch {
       // Never block inbound pull if outbound pre-push encounters offline Moodle
     }

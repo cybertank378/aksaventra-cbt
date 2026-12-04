@@ -2,17 +2,23 @@
 
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
+  Globe,
   HardDrive,
   Monitor,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Wifi,
   XCircle,
 } from "lucide-react";
 import { type FC, useCallback, useEffect, useState } from "react";
 import { vault } from "@/libs/dexieVault";
+import { scanDocumentForAiExtensions } from "@/security/aiUsageDetector";
+import { checkCurrentBrowser } from "@/security/browserGuard";
+import { isMobileOrTouchDevice } from "@/security/mobileExamGuard";
 import { apiRequest } from "@/shared/api/apiRequest";
 import Badge from "@/shared-ui/component/Badge";
 import Button from "@/shared-ui/component/Button";
@@ -44,7 +50,28 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
   className,
 }) => {
   const [isRunning, setIsRunning] = useState(false);
+  const [isMobileDevice, setIsMobileDevice] = useState(false);
+
+  useEffect(() => {
+    setIsMobileDevice(isMobileOrTouchDevice());
+  }, []);
   const [checks, setChecks] = useState<Record<string, PreFlightItem>>({
+    browser: {
+      id: "browser",
+      name: "Perangkat & Browser Ujian",
+      description:
+        "Android & Desktop wajib Google Chrome; Apple (iPhone/iPad/Mac) hanya Safari atau Chrome",
+      status: "PENDING",
+      isCritical: true,
+    },
+    aiGuard: {
+      id: "aiGuard",
+      name: "Deteksi Ekstensi AI & Automasi",
+      description:
+        "Memastikan tidak ada ekstensi asisten AI atau browser otomatis yang aktif",
+      status: "PENDING",
+      isCritical: true,
+    },
     storage: {
       id: "storage",
       name: "Penyimpanan Offline (IndexedDB)",
@@ -70,6 +97,33 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
 
   const runAllChecks = useCallback(async () => {
     setIsRunning(true);
+
+    // 0a. Device-Aware Browser Check (Android/Desktop: Chrome only; Apple: Safari or Chrome)
+    const browserResult = checkCurrentBrowser();
+    setChecks((prev) => ({
+      ...prev,
+      browser: {
+        ...prev.browser,
+        status: browserResult.allowed ? "SUCCESS" : "ERROR",
+        detailMessage: browserResult.allowed
+          ? `${browserResult.deviceLabel} · ${browserResult.browserName} terverifikasi`
+          : browserResult.reason,
+      },
+    }));
+
+    // 0b. AI Extension & Automation Check
+    const aiFindings = scanDocumentForAiExtensions();
+    setChecks((prev) => ({
+      ...prev,
+      aiGuard: {
+        ...prev.aiGuard,
+        status: aiFindings.length === 0 ? "SUCCESS" : "ERROR",
+        detailMessage:
+          aiFindings.length === 0
+            ? "Bersih (tidak ada ekstensi AI atau automasi terdeteksi)"
+            : `${aiFindings[0].summary}. Nonaktifkan ekstensi AI lalu klik Uji Ulang.`,
+      },
+    }));
 
     // 1. Storage Check (IndexedDB write & read test)
     setChecks((prev) => ({
@@ -212,6 +266,10 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
 
   const getCheckIcon = (id: string) => {
     switch (id) {
+      case "browser":
+        return <Globe size={18} className="text-[#0d2b5c]" />;
+      case "aiGuard":
+        return <Bot size={18} className="text-rose-600" />;
       case "storage":
         return <HardDrive size={18} className="text-[#0d2b5c]" />;
       case "network":
@@ -265,8 +323,8 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
               </p>
               <p className="text-xs opacity-80">
                 {isAllReady
-                  ? "Perangkat Anda telah lolos pemeriksaan offline storage dan koneksi."
-                  : "Terdapat pemeriksaan kritis yang gagal. Perbaiki sebelum memasukkan token."}
+                  ? "Perangkat, browser resmi (Android: Chrome / Apple: Safari atau Chrome), deteksi anti-AI, penyimpanan offline, dan koneksi server telah terverifikasi."
+                  : "Terdapat pemeriksaan kritis yang gagal (Android wajib Google Chrome; Apple wajib Safari/Chrome; tanpa ekstensi AI). Perbaiki sebelum memasukkan token."}
               </p>
             </div>
           </div>
@@ -303,6 +361,35 @@ export const DevicePreFlightCard: FC<DevicePreFlightCardProps> = ({
             </div>
           ))}
         </div>
+
+        {/* Mobile Device Anti-Cheat Guidelines */}
+        {isMobileDevice && (
+          <div className="mt-1 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-amber-950">
+            <Smartphone className="h-5 w-5 shrink-0 text-amber-600 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p className="font-bold">
+                Aturan Ujian pada Perangkat Handphone / Tablet
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900/90">
+                <li>
+                  Aktifkan mode <strong>Jangan Ganggu (Do Not Disturb)</strong>{" "}
+                  agar notifikasi tidak mengganggu fokus ujian.
+                </li>
+                <li>
+                  Dilarang menggunakan{" "}
+                  <strong>layar belah (split-screen)</strong>,{" "}
+                  <strong>jendela mengambang (floating window)</strong>,{" "}
+                  <strong>Circle to Search</strong>, atau berpindah aplikasi
+                  (intip cepat berulang akan mengunci ujian secara otomatis).
+                </li>
+                <li>
+                  Layar soal dilindungi watermark identitas dinamis dan alarm
+                  peringatan pelanggaran otomatis.
+                </li>
+              </ul>
+            </div>
+          </div>
+        )}
       </div>
     </Card>
   );

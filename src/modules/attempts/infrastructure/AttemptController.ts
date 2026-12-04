@@ -3,6 +3,7 @@ import { BaseController } from "@/core/base/BaseController";
 import { Result } from "@/core/domain/Result";
 import { handleZodError } from "@/core/errors/handleZodError";
 import { prisma } from "@/libs/prisma";
+import { checkServerRequestBrowser } from "@/security/browserGuard";
 import { verifyRequestSession } from "@/security/serverAuth";
 import type { AttemptService } from "../application/service/AttemptService";
 import type {
@@ -81,6 +82,29 @@ export class AttemptController extends BaseController {
             },
           },
           { status: 401 },
+        );
+      }
+
+      // Enforce device-aware browser policy server-side (Android/Desktop: Chrome only; Apple: Safari or Chrome)
+      const browserCheck = checkServerRequestBrowser(req.headers);
+      if (!browserCheck.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: "UNSUPPORTED_BROWSER",
+              message: browserCheck.reason,
+              details: {
+                devicePlatform: browserCheck.devicePlatform,
+                deviceLabel: browserCheck.deviceLabel,
+                allowedBrowsersLabel: browserCheck.allowedBrowsersLabel,
+                browserName: browserCheck.browserName,
+                isBuiltInOrWebView: browserCheck.isBuiltInOrWebView,
+                isAutomation: browserCheck.isAutomation,
+              },
+            },
+          },
+          { status: 403 },
         );
       }
 

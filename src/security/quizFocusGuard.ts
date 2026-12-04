@@ -235,7 +235,12 @@ export function attachExamFocusListeners(
     }
   };
 
+  const handlePageHide = () => {
+    onViolation?.("TAB_BLUR");
+  };
+
   window.addEventListener("blur", handleBlur);
+  window.addEventListener("pagehide", handlePageHide);
   document.addEventListener("visibilitychange", handleVisibilityChange);
   document.addEventListener("fullscreenchange", handleFullscreenChange);
   document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
@@ -248,6 +253,7 @@ export function attachExamFocusListeners(
 
   return () => {
     window.removeEventListener("blur", handleBlur);
+    window.removeEventListener("pagehide", handlePageHide);
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     document.removeEventListener(

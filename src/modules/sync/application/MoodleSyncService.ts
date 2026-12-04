@@ -2,8 +2,10 @@ import type { PrismaClient } from "@prisma/client";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
 import type {
+  AttemptPushSummary,
   MoodleWebhookPayload,
   OutboundSyncResult,
+  PendingOutboundCounts,
   SyncResult,
 } from "../domain/dto/SyncDTO";
 import {
@@ -104,9 +106,26 @@ export class MoodleSyncService {
     return res.value;
   }
 
+  public async pushCategoryToMoodle(input: {
+    id: string;
+    moodleCategoryId?: number | null;
+    name: string;
+    idNumber?: string | null;
+    parentId?: string | null;
+    parentMoodleId?: number | null;
+    isVisible?: boolean;
+  }): Promise<OutboundSyncResult> {
+    return await this.repository.pushCategoryToMoodle(input);
+  }
+
   public async pushSubjectToMoodle(input: {
     id: string;
     moodleCourseId?: number | null;
+    courseIdNumber?: string | null;
+    categoryId?: string | null;
+    moodleCategoryId?: number | null;
+    parentCategoryName?: string | null;
+    subcategoryName?: string | null;
     name: string;
     shortName?: string | null;
     description?: string | null;
@@ -155,7 +174,7 @@ export class MoodleSyncService {
   }
 
   public async deleteEntityInMoodle(
-    entity: "course" | "cohort" | "user" | "cbt" | "question",
+    entity: "category" | "course" | "cohort" | "user" | "cbt" | "question",
     moodleId?: number | null,
   ): Promise<OutboundSyncResult> {
     if (!moodleId || moodleId <= 0) {
@@ -174,6 +193,18 @@ export class MoodleSyncService {
     seatPrefix?: string;
   }): Promise<OutboundSyncResult> {
     return await this.repository.enrollStudentsInMoodle(input);
+  }
+
+  public async pushPendingLocalToMoodle(): Promise<void> {
+    await this.repository.pushPendingLocalToMoodle();
+  }
+
+  public async pushPendingAttemptsToMoodle(): Promise<AttemptPushSummary> {
+    return await this.repository.pushPendingAttemptsToMoodle();
+  }
+
+  public async getPendingOutboundCounts(): Promise<PendingOutboundCounts> {
+    return await this.repository.getPendingOutboundCounts();
   }
 }
 

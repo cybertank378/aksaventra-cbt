@@ -1,0 +1,44 @@
+# ==============================================================================
+# Override Compose untuk mode PostgreSQL 16
+# Jalankan dengan:
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d --build
+# Pastikan di .env disetel: DATABASE_PROVIDER=postgresql
+# ==============================================================================
+services:
+  db:
+    image: postgres:16-alpine
+    command: !override []
+    environment: !override
+      POSTGRES_DB: ${DB_NAME:-aksaventra_cbt}
+      POSTGRES_USER: ${DB_USER:-cbt_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}
+      TZ: ${TZ:-Asia/Jakarta}
+    ports: !override
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes: !override
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  db-init:
+    build:
+      args:
+        DATABASE_PROVIDER: postgresql
+    environment:
+      DATABASE_PROVIDER: postgresql
+      DATABASE_URL: postgresql://${DB_USER:-cbt_user}:${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}@db:5432/${DB_NAME:-aksaventra_cbt}?schema=public
+
+  app:
+    build:
+      args:
+        DATABASE_PROVIDER: postgresql
+    environment:
+      DATABASE_PROVIDER: postgresql
+      DATABASE_URL: postgresql://${DB_USER:-cbt_user}:${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}@db:5432/${DB_NAME:-aksaventra_cbt}?schema=public
+
+volumes:
+  postgres_data:

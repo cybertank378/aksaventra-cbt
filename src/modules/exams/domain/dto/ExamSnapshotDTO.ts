@@ -67,6 +67,9 @@ export interface StudentAvailableExamDTO {
   moodleCbtId: number;
   title: string;
   courseName: string;
+  courseIdNumber?: string | null;
+  subcategoryName?: string | null;
+  parentCategoryName?: string | null;
   durationSeconds: number;
   maxStrikes: number;
   sebRequired: boolean;

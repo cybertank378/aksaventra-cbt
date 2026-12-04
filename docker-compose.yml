@@ -1,0 +1,146 @@
+name: aksaventra-cbt
+
+services:
+  # ============================================================================
+  # 1. MariaDB 11.4 Database (Default provider untuk Aksaventra CBT)
+  # ============================================================================
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}}
+      MARIADB_DATABASE: ${DB_NAME:-aksaventra_cbt}
+      MARIADB_USER: ${DB_USER:-cbt_user}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}
+      TZ: ${TZ:-Asia/Jakarta}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=200
+    ports:
+      # Hanya bind ke localhost host agar tidak terekspos langsung ke jaringan publik
+      - "127.0.0.1:${DB_PORT:-3306}:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - aksaventra_net
+
+  # ============================================================================
+  # 2. Redis 7 (Rate limiter & SSE Proctor Chat lintas worker)
+  # ============================================================================
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD wajib diisi di .env}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aksaventra_net
+
+  # ============================================================================
+  # 3. Prisma Schema Initializer (One-shot: sinkronisasi tabel DB sebelum app start)
+  # ============================================================================
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+      args:
+        DATABASE_PROVIDER: ${DATABASE_PROVIDER:-mariadb}
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATABASE_PROVIDER: ${DATABASE_PROVIDER:-mariadb}
+      DATABASE_URL: mysql://${DB_USER:-cbt_user}:${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}@db:3306/${DB_NAME:-aksaventra_cbt}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - aksaventra_net
+
+  # ============================================================================
+  # 4. Aksaventra CBT Next.js Standalone Application
+  # ============================================================================
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        DATABASE_PROVIDER: ${DATABASE_PROVIDER:-mariadb}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+        NEXT_PUBLIC_MOODLE_URL: ${NEXT_PUBLIC_MOODLE_URL:-http://localhost:8080}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      TZ: ${TZ:-Asia/Jakarta}
+      DATABASE_PROVIDER: ${DATABASE_PROVIDER:-mariadb}
+      DATABASE_URL: mysql://${DB_USER:-cbt_user}:${DB_PASSWORD:?DB_PASSWORD wajib diisi di .env}@db:3306/${DB_NAME:-aksaventra_cbt}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
+      DB_ACQUIRE_TIMEOUT_MS: ${DB_ACQUIRE_TIMEOUT_MS:-10000}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD wajib diisi di .env}@redis:6379
+      CBT_JWT_SECRET: ${CBT_JWT_SECRET:?CBT_JWT_SECRET wajib diisi minimal 32 karakter}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_MOODLE_URL: ${NEXT_PUBLIC_MOODLE_URL:-http://localhost:8080}
+      MOODLE_URL: ${MOODLE_URL:-http://localhost:8080}
+      MOODLE_INTERNAL_URL: ${MOODLE_INTERNAL_URL:-http://host.docker.internal:8080}
+      MOODLE_WS_ENDPOINT: ${MOODLE_WS_ENDPOINT:-}
+      MOODLE_WS_TOKEN: ${MOODLE_WS_TOKEN:?MOODLE_WS_TOKEN wajib diisi di .env}
+      MOODLE_WEBHOOK_SECRET: ${MOODLE_WEBHOOK_SECRET:?MOODLE_WEBHOOK_SECRET wajib diisi minimal 16 karakter}
+      MOODLE_SYNC_INTERVAL_MS: ${MOODLE_SYNC_INTERVAL_MS:-60000}
+      ALLOW_LEGACY_MD5_MIGRATION: ${ALLOW_LEGACY_MD5_MIGRATION:-false}
+    extra_hosts:
+      # Memungkinkan container mengakses Moodle lokal yang berjalan di host (port 8080)
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Menyimpan gambar soal yang diunggah melalui /api/upload secara persisten
+      - cbt_uploads:/app/public/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - aksaventra_net
+
+volumes:
+  mariadb_data:
+  redis_data:
+  cbt_uploads:
+
+networks:
+  aksaventra_net:
+    driver: bridge
