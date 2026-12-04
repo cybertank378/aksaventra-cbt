@@ -263,7 +263,7 @@ export class ExamRepository implements ExamRepositoryInterface {
   public async listForStudent(
     userId: string,
   ): Promise<StudentAvailableExamDTO[]> {
-    const [exams, hiddenSubjects] = await Promise.all([
+    const [exams, allSubjects] = await Promise.all([
       this.db.exam.findMany({
         orderBy: [{ timeOpen: "desc" }, { createdAt: "desc" }],
         select: {
@@ -293,16 +293,76 @@ export class ExamRepository implements ExamRepositoryInterface {
       typeof this.db.subject?.findMany === "function"
         ? this.db.subject
             .findMany({
-              where: { isVisible: false },
-              select: { name: true },
+              select: {
+                name: true,
+                courseIdNumber: true,
+                isVisible: true,
+                category: {
+                  select: {
+                    name: true,
+                    isVisible: true,
+                    parent: {
+                      select: {
+                        name: true,
+                        isVisible: true,
+                      },
+                    },
+                  },
+                },
+              },
             })
-            .catch(() => [])
+            .catch(async () =>
+              // Graceful fallback if CourseCategory table or columns are not yet migrated
+              this.db.subject
+                .findMany({
+                  select: { name: true, isVisible: true },
+                })
+                .then((rows) =>
+                  rows.map((r) => ({
+                    name: r.name,
+                    courseIdNumber: null as string | null,
+                    isVisible: r.isVisible,
+                    category: null as {
+                      name: string;
+                      isVisible: boolean;
+                      parent: { name: string; isVisible: boolean } | null;
+                    } | null,
+                  })),
+                )
+                .catch(() => []),
+            )
         : Promise.resolve([]),
     ]);
 
-    const hiddenCourseNames = new Set(
-      hiddenSubjects.map((s) => s.name.trim().toLowerCase()),
-    );
+    const hiddenCourseNames = new Set<string>();
+    const subjectMetaByName = new Map<
+      string,
+      {
+        courseIdNumber: string | null;
+        subcategoryName: string | null;
+        parentCategoryName: string | null;
+      }
+    >();
+
+    for (const s of allSubjects) {
+      const key = s.name.trim().toLowerCase();
+      const subVisible = s.category ? s.category.isVisible !== false : true;
+      const parentVisible = s.category?.parent
+        ? s.category.parent.isVisible !== false
+        : true;
+      const effectiveVisible =
+        s.isVisible !== false && subVisible && parentVisible;
+
+      if (!effectiveVisible) {
+        hiddenCourseNames.add(key);
+      }
+
+      subjectMetaByName.set(key, {
+        courseIdNumber: s.courseIdNumber ?? null,
+        subcategoryName: s.category?.name ?? null,
+        parentCategoryName: s.category?.parent?.name ?? null,
+      });
+    }
 
     const visibleExams = exams.filter((exam) => {
       const hasAttempt = exam.attempts.length > 0;
@@ -321,12 +381,18 @@ export class ExamRepository implements ExamRepositoryInterface {
         ? exam.questionsJson
         : [];
       const studentAttempt = exam.attempts[0] ?? null;
+      const subjectMeta = subjectMetaByName.get(
+        exam.courseName.trim().toLowerCase(),
+      );
 
       return {
         id: exam.id,
         moodleCbtId: exam.moodleCbtId,
         title: exam.title,
         courseName: exam.courseName,
+        courseIdNumber: subjectMeta?.courseIdNumber ?? null,
+        subcategoryName: subjectMeta?.subcategoryName ?? null,
+        parentCategoryName: subjectMeta?.parentCategoryName ?? null,
         durationSeconds: exam.durationSeconds,
         maxStrikes: exam.maxStrikes,
         sebRequired: exam.sebRequired,

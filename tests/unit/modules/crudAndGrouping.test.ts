@@ -111,6 +111,26 @@ describe("CRUD & Class Grouping Across Student, Subject, Question, Exam", () => 
         updatedAt: "2026-11-02T00:00:00Z",
       }),
       delete: vi.fn().mockResolvedValue(true),
+      getAllCategories: vi.fn().mockResolvedValue([]),
+      createCategory: vi.fn().mockResolvedValue({
+        id: "cat-1",
+        moodleCategoryId: null,
+        name: "Tahun Ajaran 2026/2027",
+        idNumber: null,
+        parentId: null,
+        parentName: null,
+        parentVisible: true,
+        depth: 1,
+        isVisible: true,
+        effectiveVisible: true,
+        sortOrder: 0,
+        courseCount: 0,
+        subcategoryCount: 0,
+        createdAt: "2026-11-01T00:00:00Z",
+        updatedAt: "2026-11-01T00:00:00Z",
+      }),
+      updateCategory: vi.fn().mockResolvedValue(null),
+      deleteCategory: vi.fn().mockResolvedValue(true),
     };
 
     const service = new SubjectsService(mockRepo);

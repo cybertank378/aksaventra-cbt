@@ -32,9 +32,26 @@ export class PullMoodleMasterDataUseCase
 
     try {
       switch (entity) {
+        case "category": {
+          const payload =
+            await this.syncRepository.pullFromMoodle("pull_categories");
+          if (typeof this.syncRepository.upsertCategories === "function") {
+            await this.syncRepository.upsertCategories(
+              payload.categories ?? [],
+            );
+          }
+          break;
+        }
         case "course": {
           const payload =
             await this.syncRepository.pullFromMoodle("pull_courses");
+          if (
+            Array.isArray(payload.categories) &&
+            payload.categories.length > 0 &&
+            typeof this.syncRepository.upsertCategories === "function"
+          ) {
+            await this.syncRepository.upsertCategories(payload.categories);
+          }
           counts.courses = await this.syncRepository.upsertCourses(
             payload.courses ?? [],
           );
@@ -60,6 +77,9 @@ export class PullMoodleMasterDataUseCase
         case "cbt": {
           const payload =
             await this.syncRepository.pullFromMoodle("pull_exams");
+          if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+            errors.push(...payload.errors);
+          }
           if (
             Array.isArray(payload.questions) &&
             payload.questions.length > 0
@@ -68,9 +88,16 @@ export class PullMoodleMasterDataUseCase
               payload.questions,
             );
           }
-          counts.exams = await this.syncRepository.upsertExams(
+          const mergedExams = await this.mergeQuizFallbackIfNeeded(
             payload.exams ?? [],
+            [],
           );
+          counts.exams = await this.syncRepository.upsertExams(mergedExams);
+          const examErrors =
+            this.syncRepository.getLastExamSyncErrors?.() ?? [];
+          if (examErrors.length > 0) {
+            errors.push(...examErrors);
+          }
           break;
         }
         case "question": {
@@ -101,6 +128,19 @@ export class PullMoodleMasterDataUseCase
             }
           };
 
+          if (
+            Array.isArray(payload.categories) &&
+            payload.categories.length > 0 &&
+            typeof this.syncRepository.upsertCategories === "function"
+          ) {
+            await runStep(
+              "categories",
+              () =>
+                this.syncRepository.upsertCategories?.(
+                  payload.categories ?? [],
+                ) ?? Promise.resolve(0),
+            );
+          }
           counts.courses = await runStep("courses", () =>
             this.syncRepository.upsertCourses(payload.courses ?? []),
           );
@@ -113,9 +153,21 @@ export class PullMoodleMasterDataUseCase
           counts.questions = await runStep("questions", () =>
             this.syncRepository.upsertQuestions(payload.questions ?? []),
           );
-          counts.exams = await runStep("exams", () =>
-            this.syncRepository.upsertExams(payload.exams ?? []),
+          const courseIds = (payload.courses ?? [])
+            .map((c) => Number(c.id))
+            .filter((id) => Number.isInteger(id) && id > 0);
+          const mergedExams = await this.mergeQuizFallbackIfNeeded(
+            payload.exams ?? [],
+            courseIds,
           );
+          counts.exams = await runStep("exams", () =>
+            this.syncRepository.upsertExams(mergedExams),
+          );
+          const examErrors =
+            this.syncRepository.getLastExamSyncErrors?.() ?? [];
+          if (examErrors.length > 0) {
+            errors.push(...examErrors);
+          }
           break;
         }
       }
@@ -133,5 +185,53 @@ export class PullMoodleMasterDataUseCase
       syncedAt: new Date().toISOString(),
       errors,
     });
+  }
+
+  private async mergeQuizFallbackIfNeeded(
+    exams: NonNullable<
+      import("../../domain/dto/SyncDTO").MoodlePullPayload["exams"]
+    >,
+    courseIds: number[],
+  ) {
+    if (typeof this.syncRepository.pullMoodleQuizzesFallback !== "function") {
+      return exams;
+    }
+
+    // If Moodle mod_cbt already supports native quiz mirroring (items carry source_type), skip fallback call
+    const pluginSupportsQuizMirror = exams.some(
+      (e) =>
+        e.source_type === "quiz" ||
+        e.source_type === "cbt" ||
+        (typeof e.moodle_quiz_id === "number" && e.moodle_quiz_id > 0),
+    );
+    if (pluginSupportsQuizMirror) {
+      return exams;
+    }
+
+    const fallbackQuizzes =
+      await this.syncRepository.pullMoodleQuizzesFallback(courseIds);
+    if (fallbackQuizzes.length === 0) {
+      return exams;
+    }
+
+    const existingKeys = new Set(
+      exams.map(
+        (e) =>
+          `${Number(e.course_id || 0)}::${String(e.title || "")
+            .trim()
+            .toLowerCase()}`,
+      ),
+    );
+    const merged = [...exams];
+    for (const fq of fallbackQuizzes) {
+      const key = `${Number(fq.course_id || 0)}::${String(fq.title || "")
+        .trim()
+        .toLowerCase()}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        merged.push(fq);
+      }
+    }
+    return merged;
   }
 }

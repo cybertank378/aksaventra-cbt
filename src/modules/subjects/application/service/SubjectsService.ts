@@ -1,10 +1,16 @@
 import type {
+  CourseCategoryDTO,
+  CreateCourseCategoryInputDTO,
   CreateSubjectInputDTO,
   SubjectDetailDTO,
   SubjectDTO,
+  UpdateCourseCategoryInputDTO,
   UpdateSubjectInputDTO,
 } from "../../domain/dto/SubjectDTO";
-import type { SubjectsRepositoryInterface } from "../../domain/interfaces/SubjectsRepositoryInterface";
+import type {
+  SubjectQueryOptions,
+  SubjectsRepositoryInterface,
+} from "../../domain/interfaces/SubjectsRepositoryInterface";
 import { ManageSubjectsUseCase } from "../usecases/ManageSubjectsUseCase";
 
 export class SubjectsService {
@@ -14,12 +20,12 @@ export class SubjectsService {
     this.manageSubjectsUseCase = new ManageSubjectsUseCase(subjectsRepo);
   }
 
-  async getAllNames(): Promise<string[]> {
-    return await this.manageSubjectsUseCase.getAllNames();
+  async getAllNames(options?: SubjectQueryOptions): Promise<string[]> {
+    return await this.manageSubjectsUseCase.getAllNames(options);
   }
 
-  async getAllDetailed(): Promise<SubjectDTO[]> {
-    return await this.manageSubjectsUseCase.getAllDetailed();
+  async getAllDetailed(options?: SubjectQueryOptions): Promise<SubjectDTO[]> {
+    return await this.manageSubjectsUseCase.getAllDetailed(options);
   }
 
   async getById(id: string): Promise<SubjectDetailDTO | null> {
@@ -39,5 +45,28 @@ export class SubjectsService {
 
   async delete(id: string): Promise<boolean> {
     return await this.manageSubjectsUseCase.delete(id);
+  }
+
+  async getAllCategories(
+    options?: SubjectQueryOptions,
+  ): Promise<CourseCategoryDTO[]> {
+    return await this.manageSubjectsUseCase.getAllCategories(options);
+  }
+
+  async createCategory(
+    input: CreateCourseCategoryInputDTO,
+  ): Promise<CourseCategoryDTO> {
+    return await this.manageSubjectsUseCase.createCategory(input);
+  }
+
+  async updateCategory(
+    id: string,
+    input: UpdateCourseCategoryInputDTO,
+  ): Promise<CourseCategoryDTO | null> {
+    return await this.manageSubjectsUseCase.updateCategory(id, input);
+  }
+
+  async deleteCategory(id: string): Promise<boolean> {
+    return await this.manageSubjectsUseCase.deleteCategory(id);
   }
 }

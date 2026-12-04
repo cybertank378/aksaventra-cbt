@@ -1,10 +1,11 @@
 "use client";
 
 import { ArrowLeft } from "lucide-react";
-import { useRouter } from "next/navigation";
-import type { FC } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { type FC, useEffect } from "react";
 import type { UserRole } from "@/libs/enums";
 import { useExamManagementApi } from "@/modules/exams/presentation/useExamManagementApi";
+import { useSubjectsApi } from "@/modules/subjects/presentation/useSubjectsApi";
 import Button from "@/shared-ui/component/Button";
 import CreateExamForm, {
   type CreateExamFormPayload,
@@ -18,7 +19,14 @@ export const CreateExamSection: FC<CreateExamSectionProps> = ({
   userRole: _userRole,
 }) => {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const preselectedCourse = searchParams.get("course") || undefined;
   const { createSchedule, isLoading, error } = useExamManagementApi();
+  const { subjects, categories, fetchSubjects } = useSubjectsApi();
+
+  useEffect(() => {
+    void fetchSubjects();
+  }, [fetchSubjects]);
 
   const handleSubmit = async (payload: CreateExamFormPayload) => {
     const newExamId = await createSchedule(payload);
@@ -49,6 +57,9 @@ export const CreateExamSection: FC<CreateExamSectionProps> = ({
       <CreateExamForm
         isLoading={isLoading}
         error={error}
+        categories={categories}
+        subjects={subjects}
+        initialCourseName={preselectedCourse}
         onSubmit={handleSubmit}
         onCancel={handleBack}
       />

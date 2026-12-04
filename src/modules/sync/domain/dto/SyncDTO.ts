@@ -2,6 +2,7 @@ export type SyncEntityType =
   | "user"
   | "cohort"
   | "cohort_member"
+  | "category"
   | "course"
   | "cbt"
   | "question"
@@ -86,6 +87,11 @@ export type PushEntityInput =
       data: {
         id: string;
         moodleCourseId?: number | null;
+        courseIdNumber?: string | null;
+        categoryId?: string | null;
+        moodleCategoryId?: number | null;
+        parentCategoryName?: string | null;
+        subcategoryName?: string | null;
         name: string;
         shortName?: string | null;
         description?: string | null;
@@ -152,15 +158,30 @@ export interface SyncWorkerStatus {
 }
 
 export interface MoodlePullPayload {
+  categories?: Array<{
+    id: number;
+    name: string;
+    id_number?: string;
+    parent_id?: number;
+    depth?: number;
+    is_visible?: boolean | number;
+    sort_order?: number;
+  }>;
   courses?: Array<{
     id: number;
     name: string;
     short_name?: string;
+    course_id_number?: string;
     description?: string;
     is_visible?: boolean | number;
+    effective_visible?: boolean;
     visible?: boolean | number;
     category_id?: number;
     category_name?: string;
+    category_visible?: boolean | number;
+    parent_category_id?: number;
+    parent_category_name?: string;
+    parent_category_visible?: boolean | number;
   }>;
   classes?: Array<{
     id: number;
