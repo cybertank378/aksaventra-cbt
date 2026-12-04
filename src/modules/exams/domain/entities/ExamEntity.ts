@@ -14,6 +14,7 @@ export class ExamEntity extends BaseEntity<string> {
   public readonly tokenExpiresAt: Date;
   public readonly snapshotHash?: string | null;
   public readonly questions: QuestionItemEntity[];
+  public readonly totalQuestions: number;
   public readonly timeOpen: Date;
   public readonly timeClose: Date;
 
@@ -30,6 +31,7 @@ export class ExamEntity extends BaseEntity<string> {
     tokenExpiresAt: Date;
     snapshotHash?: string | null;
     questions?: QuestionItemEntity[];
+    totalQuestions?: number;
     timeOpen: Date;
     timeClose: Date;
     createdAt?: Date;
@@ -47,6 +49,7 @@ export class ExamEntity extends BaseEntity<string> {
     this.tokenExpiresAt = params.tokenExpiresAt;
     this.snapshotHash = params.snapshotHash;
     this.questions = params.questions ?? [];
+    this.totalQuestions = params.totalQuestions ?? this.questions.length;
     this.timeOpen = params.timeOpen;
     this.timeClose = params.timeClose;
   }

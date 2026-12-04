@@ -10,7 +10,7 @@ import { QuestionItemEntity } from "../domain/entities/QuestionItemEntity";
 import type { ExamRepositoryInterface } from "../domain/interfaces/ExamRepositoryInterface";
 
 export class ExamRepository implements ExamRepositoryInterface {
-  constructor(private readonly db: PrismaClient = defaultPrisma) {}
+  constructor(private readonly db: PrismaClient = defaultPrisma) { }
 
   private mapToEntity(exam: {
     id: string;
@@ -89,12 +89,95 @@ export class ExamRepository implements ExamRepositoryInterface {
     return exam ? this.mapToEntity(exam) : null;
   }
 
+  private async fetchQuestionCountsByExamId(): Promise<Map<
+    string,
+    number
+  > | null> {
+    if (typeof this.db.$queryRawUnsafe !== "function") {
+      return null;
+    }
+
+    const providerHint = (
+      process.env.DATABASE_PROVIDER ||
+      process.env.DATABASE_URL ||
+      ""
+    ).toLowerCase();
+    const pgQuery =
+      'SELECT "id", CASE WHEN jsonb_typeof("questionsJson"::jsonb) = \'array\' THEN jsonb_array_length("questionsJson"::jsonb) ELSE 0 END AS "cnt" FROM "Exam"';
+    const mariaQuery =
+      "SELECT id, COALESCE(JSON_LENGTH(questionsJson), 0) AS cnt FROM Exam";
+    const queries = providerHint.includes("postgres")
+      ? [pgQuery, mariaQuery]
+      : [mariaQuery, pgQuery];
+
+    for (const sql of queries) {
+      try {
+        const rows = (await this.db.$queryRawUnsafe(sql)) as Array<{
+          id?: string;
+          cnt?: number | bigint | string | null;
+        }>;
+        if (Array.isArray(rows)) {
+          const map = new Map<string, number>();
+          for (const row of rows) {
+            if (row?.id) {
+              const parsed = Number(row.cnt ?? 0);
+              map.set(row.id, Number.isFinite(parsed) ? parsed : 0);
+            }
+          }
+          return map;
+        }
+      } catch {
+        // Try fallback SQL dialect or fall back to Prisma JSON field read
+      }
+    }
+
+    return null;
+  }
+
   public async findAll(): Promise<ExamEntity[]> {
+    const countsMap = await this.fetchQuestionCountsByExamId();
     const exams = await this.db.exam.findMany({
       orderBy: { timeOpen: "desc" },
+      select: {
+        id: true,
+        moodleCbtId: true,
+        title: true,
+        courseName: true,
+        durationSeconds: true,
+        maxStrikes: true,
+        sebRequired: true,
+        sebConfigKey: true,
+        activeToken: true,
+        tokenExpiresAt: true,
+        snapshotHash: true,
+        timeOpen: true,
+        timeClose: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     });
-    return exams.map((e: Parameters<typeof this.mapToEntity>[0]) =>
-      this.mapToEntity(e),
+
+    return exams.map(
+      (e) =>
+        new ExamEntity({
+          id: e.id,
+          moodleCbtId: e.moodleCbtId,
+          title: e.title,
+          courseName: e.courseName,
+          durationSeconds: e.durationSeconds,
+          maxStrikes: e.maxStrikes,
+          sebRequired: e.sebRequired,
+          sebConfigKey: e.sebConfigKey,
+          activeToken: e.activeToken,
+          tokenExpiresAt: e.tokenExpiresAt,
+          snapshotHash: e.snapshotHash,
+          totalQuestions: countsMap?.get(e.id) ?? 0,
+          questions: [],
+          timeOpen: e.timeOpen,
+          timeClose: e.timeClose,
+          createdAt: e.createdAt,
+          updatedAt: e.updatedAt,
+        }),
     );
   }
 
@@ -263,6 +346,7 @@ export class ExamRepository implements ExamRepositoryInterface {
   public async listForStudent(
     userId: string,
   ): Promise<StudentAvailableExamDTO[]> {
+    const countsMap = await this.fetchQuestionCountsByExamId();
     const [exams, allSubjects] = await Promise.all([
       this.db.exam.findMany({
         orderBy: [{ timeOpen: "desc" }, { createdAt: "desc" }],
@@ -274,7 +358,6 @@ export class ExamRepository implements ExamRepositoryInterface {
           durationSeconds: true,
           maxStrikes: true,
           sebRequired: true,
-          questionsJson: true,
           timeOpen: true,
           timeClose: true,
           attempts: {
@@ -292,45 +375,45 @@ export class ExamRepository implements ExamRepositoryInterface {
       }),
       typeof this.db.subject?.findMany === "function"
         ? this.db.subject
-            .findMany({
-              select: {
-                name: true,
-                courseIdNumber: true,
-                isVisible: true,
-                category: {
-                  select: {
-                    name: true,
-                    isVisible: true,
-                    parent: {
-                      select: {
-                        name: true,
-                        isVisible: true,
-                      },
+          .findMany({
+            select: {
+              name: true,
+              courseIdNumber: true,
+              isVisible: true,
+              category: {
+                select: {
+                  name: true,
+                  isVisible: true,
+                  parent: {
+                    select: {
+                      name: true,
+                      isVisible: true,
                     },
                   },
                 },
               },
-            })
-            .catch(async () =>
-              // Graceful fallback if CourseCategory table or columns are not yet migrated
-              this.db.subject
-                .findMany({
-                  select: { name: true, isVisible: true },
-                })
-                .then((rows) =>
-                  rows.map((r) => ({
-                    name: r.name,
-                    courseIdNumber: null as string | null,
-                    isVisible: r.isVisible,
-                    category: null as {
-                      name: string;
-                      isVisible: boolean;
-                      parent: { name: string; isVisible: boolean } | null;
-                    } | null,
-                  })),
-                )
-                .catch(() => []),
-            )
+            },
+          })
+          .catch(async () =>
+            // Graceful fallback if CourseCategory table or columns are not yet migrated
+            this.db.subject
+              .findMany({
+                select: { name: true, isVisible: true },
+              })
+              .then((rows) =>
+                rows.map((r) => ({
+                  name: r.name,
+                  courseIdNumber: null as string | null,
+                  isVisible: r.isVisible,
+                  category: null as {
+                    name: string;
+                    isVisible: boolean;
+                    parent: { name: string; isVisible: boolean } | null;
+                  } | null,
+                })),
+              )
+              .catch(() => []),
+          )
         : Promise.resolve([]),
     ]);
 
@@ -377,9 +460,7 @@ export class ExamRepository implements ExamRepositoryInterface {
       const availabilityStatus: "OPEN" | "UPCOMING" | "CLOSED" =
         now < openTime ? "UPCOMING" : now > closeTime ? "CLOSED" : "OPEN";
 
-      const questions = Array.isArray(exam.questionsJson)
-        ? exam.questionsJson
-        : [];
+      const totalQuestions = countsMap?.get(exam.id) ?? 0;
       const studentAttempt = exam.attempts[0] ?? null;
       const subjectMeta = subjectMetaByName.get(
         exam.courseName.trim().toLowerCase(),
@@ -396,20 +477,20 @@ export class ExamRepository implements ExamRepositoryInterface {
         durationSeconds: exam.durationSeconds,
         maxStrikes: exam.maxStrikes,
         sebRequired: exam.sebRequired,
-        totalQuestions: questions.length,
+        totalQuestions,
         timeOpen: exam.timeOpen.toISOString(),
         timeClose: exam.timeClose.toISOString(),
         availabilityStatus,
         attempt: studentAttempt
           ? {
-              id: studentAttempt.id,
-              status: studentAttempt.status,
-              finalScore: studentAttempt.finalScore,
-              startedAt: studentAttempt.startedAt.toISOString(),
-              finishedAt: studentAttempt.finishedAt
-                ? studentAttempt.finishedAt.toISOString()
-                : null,
-            }
+            id: studentAttempt.id,
+            status: studentAttempt.status,
+            finalScore: studentAttempt.finalScore,
+            startedAt: studentAttempt.startedAt.toISOString(),
+            finishedAt: studentAttempt.finishedAt
+              ? studentAttempt.finishedAt.toISOString()
+              : null,
+          }
           : null,
       };
     });
