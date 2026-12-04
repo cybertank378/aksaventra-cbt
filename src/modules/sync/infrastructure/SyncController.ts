@@ -117,10 +117,24 @@ export class SyncController extends BaseController {
     }
 
     if (parsed.data.mode === "full") {
-      const result = await this.syncService.syncAllBidirectional();
-      return this.handleResult(
-        result,
-        result.isSuccess && result.value.success ? 200 : 207,
+      void this.syncService
+        .syncAllBidirectional()
+        .catch((err: unknown) => {
+          console.error("[SyncController] Background full sync failed:", err);
+        });
+
+      return NextResponse.json(
+        {
+          success: true,
+          data: {
+            success: true,
+            queued: true,
+            message:
+              "Sinkronisasi penuh dimulai di latar belakang. Pantau progres melalui status sinkronisasi.",
+            status: this.syncService.getStatus(),
+          },
+        },
+        { status: 202 },
       );
     }
 
