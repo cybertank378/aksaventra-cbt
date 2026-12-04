@@ -69,4 +69,36 @@ describe("StrikeEvaluationRule", () => {
     expect(res.isLocked).toBe(false);
     expect(res.shouldRecordLog).toBe(true);
   });
+
+  it("should lock attempt immediately on UNSUPPORTED_BROWSER", () => {
+    const res = StrikeEvaluationRule.evaluate({
+      eventType: "UNSUPPORTED_BROWSER",
+      currentStrikeCount: 0,
+      maxStrikes: 3,
+    });
+
+    expect(res.isLocked).toBe(true);
+    expect(res.nextStrikeCount).toBe(3);
+    expect(res.shouldRecordLog).toBe(true);
+  });
+
+  it("should record hard strike and lock at maxStrikes on AI_USAGE_DETECTED", () => {
+    const first = StrikeEvaluationRule.evaluate({
+      eventType: "AI_USAGE_DETECTED",
+      currentStrikeCount: 0,
+      maxStrikes: 3,
+    });
+    expect(first.strikeIncrement).toBe(1);
+    expect(first.nextStrikeCount).toBe(1);
+    expect(first.isLocked).toBe(false);
+    expect(first.shouldRecordLog).toBe(true);
+
+    const third = StrikeEvaluationRule.evaluate({
+      eventType: "AI_USAGE_DETECTED",
+      currentStrikeCount: 2,
+      maxStrikes: 3,
+    });
+    expect(third.nextStrikeCount).toBe(3);
+    expect(third.isLocked).toBe(true);
+  });
 });
