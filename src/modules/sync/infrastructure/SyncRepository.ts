@@ -586,18 +586,193 @@ export class SyncRepository implements SyncRepositoryInterface {
     exams: NonNullable<MoodlePullPayload["exams"]>,
   ): Promise<number> {
     let count = 0;
+
+    // Resolve course_id -> synced Subject.name (preserves disambiguated names across categories)
+    const courseNameByMoodleId = new Map<number, string>();
+    if (typeof this.db.subject?.findMany === "function" && exams.length > 0) {
+      try {
+        const subjectRows = await this.db.subject.findMany({
+          where: { moodleCourseId: { not: null } },
+          select: { moodleCourseId: true, name: true },
+        });
+        for (const sub of subjectRows) {
+          if (sub.moodleCourseId !== null && sub.name?.trim()) {
+            courseNameByMoodleId.set(sub.moodleCourseId, sub.name.trim());
+          }
+        }
+      } catch {
+        // Fallback gracefully to incoming course_name
+      }
+    }
+
+    // Batch-load referenced Moodle questions so synced Moodle Quizzes immediately populate questionsJson
+    const allMoodleQuestionIds = new Set<number>();
+    for (const e of exams) {
+      if (Array.isArray(e.question_ids)) {
+        for (const qid of e.question_ids) {
+          if (Number.isFinite(qid) && qid > 0) {
+            allMoodleQuestionIds.add(qid);
+          }
+        }
+      }
+    }
+
+    type SyncedQuestionRow = {
+      moodleQuestionId: number | null;
+      type: string;
+      stem: string;
+      points: number;
+      optionsJson: unknown;
+    };
+    const questionByMoodleId = new Map<number, SyncedQuestionRow>();
+    if (
+      allMoodleQuestionIds.size > 0 &&
+      typeof this.db.question?.findMany === "function"
+    ) {
+      try {
+        const qRows = await this.db.question.findMany({
+          where: {
+            moodleQuestionId: { in: Array.from(allMoodleQuestionIds) },
+          },
+          select: {
+            moodleQuestionId: true,
+            type: true,
+            stem: true,
+            points: true,
+            optionsJson: true,
+          },
+        });
+        for (const qr of qRows) {
+          if (qr.moodleQuestionId !== null) {
+            questionByMoodleId.set(qr.moodleQuestionId, qr);
+          }
+        }
+      } catch {
+        // Fallback gracefully if question lookup is unavailable
+      }
+    }
+
+    const toSnapshotQuestionType = (
+      rawType: string,
+    ):
+      | "multichoice_single"
+      | "multichoice_multi"
+      | "truefalse"
+      | "shortanswer"
+      | "numerical"
+      | "match"
+      | "essay" => {
+      switch (rawType.toLowerCase()) {
+        case "mcma":
+        case "multichoice_multi":
+          return "multichoice_multi";
+        case "truefalse":
+          return "truefalse";
+        case "shortanswer":
+          return "shortanswer";
+        case "numerical":
+          return "numerical";
+        case "matching":
+        case "match":
+          return "match";
+        case "essay":
+          return "essay";
+        default:
+          return "multichoice_single";
+      }
+    };
+
+    const buildExamQuestions = (questionIds?: number[]) => {
+      if (!Array.isArray(questionIds) || questionIds.length === 0) {
+        return null;
+      }
+
+      const items: Array<{
+        slot: number;
+        questionId: number;
+        type: string;
+        stemHtml: string;
+        points: number;
+        options: Array<{ key: string; html: string }>;
+      }> = [];
+      const answerKeys: Record<string, string> = {};
+      let slot = 1;
+
+      for (const mqid of questionIds) {
+        const q = questionByMoodleId.get(mqid);
+        if (!q || q.moodleQuestionId === null) continue;
+
+        const mappedType = toSnapshotQuestionType(q.type);
+        const rawOpts = Array.isArray(q.optionsJson)
+          ? (q.optionsJson as Array<{
+              label?: string;
+              text?: string;
+              isCorrect?: boolean;
+            }>)
+          : [];
+        const options = rawOpts.map((opt, idx) => ({
+          key: opt.label || String.fromCharCode(65 + idx),
+          html: opt.text || "",
+        }));
+
+        const correctKeys = rawOpts
+          .map((opt, idx) =>
+            opt.isCorrect ? opt.label || String.fromCharCode(65 + idx) : null,
+          )
+          .filter((k): k is string => Boolean(k));
+
+        items.push({
+          slot: slot++,
+          questionId: q.moodleQuestionId,
+          type: mappedType,
+          stemHtml: q.stem,
+          points: q.points || 1,
+          options,
+        });
+
+        if (mappedType === "multichoice_multi") {
+          answerKeys[String(q.moodleQuestionId)] = correctKeys.join(",");
+        } else if (correctKeys.length > 0) {
+          answerKeys[String(q.moodleQuestionId)] = correctKeys[0];
+        }
+      }
+
+      if (items.length === 0) {
+        return null;
+      }
+
+      return { items, answerKeys };
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+
     for (const e of exams) {
       if (!e.id || !e.title) continue;
 
-      const timeOpen = new Date(
-        (e.time_open || Math.floor(Date.now() / 1000)) * 1000,
+      const safeTitle = truncateVarchar(e.title.trim(), 190);
+      if (!safeTitle) continue;
+
+      const resolvedCourseName = truncateVarchar(
+        (e.course_id > 0 ? courseNameByMoodleId.get(e.course_id) : undefined) ||
+          e.course_name?.trim() ||
+          "Mata Pelajaran",
+        190,
       );
-      const timeClose = new Date(
-        (e.time_close || Math.floor(Date.now() / 1000) + 86400) * 1000,
-      );
+
+      const openSec = e.time_open > 0 ? e.time_open : nowSec;
+      const closeSec =
+        e.time_close > 0 ? e.time_close : Math.max(nowSec, openSec) + 86400;
+      const timeOpen = new Date(openSec * 1000);
+      const timeClose = new Date(closeSec * 1000);
       const tokenExpiry = new Date(
-        (e.token_expiry || Math.floor(Date.now() / 1000) + 900) * 1000,
+        (e.token_expiry && e.token_expiry > 0 ? e.token_expiry : nowSec + 900) *
+          1000,
       );
+      const safeToken = truncateVarchar(
+        (e.active_token?.trim() || "CBT001").toUpperCase(),
+        10,
+      );
+      const builtQuestions = buildExamQuestions(e.question_ids);
 
       const existing = await this.db.exam.findUnique({
         where: { moodleCbtId: e.id },
@@ -607,29 +782,44 @@ export class SyncRepository implements SyncRepositoryInterface {
         await this.db.exam.update({
           where: { id: existing.id },
           data: {
-            title: e.title,
-            courseName: e.course_name || existing.courseName,
-            durationSeconds: e.duration_seconds || existing.durationSeconds,
+            title: safeTitle,
+            courseName: resolvedCourseName || existing.courseName,
+            durationSeconds:
+              e.duration_seconds > 0
+                ? e.duration_seconds
+                : existing.durationSeconds,
             maxStrikes: e.max_strikes || existing.maxStrikes,
-            activeToken: e.active_token || existing.activeToken,
+            activeToken: e.active_token?.trim()
+              ? safeToken
+              : existing.activeToken,
             tokenExpiresAt: tokenExpiry,
             timeOpen,
             timeClose,
+            ...(builtQuestions
+              ? {
+                  questionsJson:
+                    builtQuestions.items as unknown as Prisma.InputJsonValue,
+                  answerKeysJson:
+                    builtQuestions.answerKeys as unknown as Prisma.InputJsonValue,
+                }
+              : {}),
           },
         });
       } else {
         await this.db.exam.create({
           data: {
             moodleCbtId: e.id,
-            title: e.title,
-            courseName: e.course_name || "Mata Pelajaran",
-            durationSeconds: e.duration_seconds || 7200,
+            title: safeTitle,
+            courseName: resolvedCourseName,
+            durationSeconds: e.duration_seconds > 0 ? e.duration_seconds : 5400,
             maxStrikes: e.max_strikes || 3,
             sebRequired: false,
-            activeToken: e.active_token || "CBT001",
+            activeToken: safeToken,
             tokenExpiresAt: tokenExpiry,
-            questionsJson: [] as unknown as Prisma.InputJsonValue,
-            answerKeysJson: {} as unknown as Prisma.InputJsonValue,
+            questionsJson: (builtQuestions?.items ??
+              []) as unknown as Prisma.InputJsonValue,
+            answerKeysJson: (builtQuestions?.answerKeys ??
+              {}) as unknown as Prisma.InputJsonValue,
             timeOpen,
             timeClose,
           },

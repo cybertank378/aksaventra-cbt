@@ -576,4 +576,131 @@ describe("MoodleSyncService Bidirectional Sync", () => {
       }),
     });
   });
+
+  it("syncExamsFromMoodle mirrors Moodle Quiz exams with linked questionsJson, answerKeysJson, and disambiguated Subject name", async () => {
+    const baseDb = createMockDb();
+    const db = {
+      ...baseDb,
+      subject: {
+        ...baseDb.subject,
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { moodleCourseId: 42, name: "Matematika (MTK-7)" },
+          ]),
+      },
+      question: {
+        ...baseDb.question,
+        findMany: vi.fn().mockResolvedValue([
+          {
+            moodleQuestionId: 901,
+            type: "multichoice",
+            stem: "Berapakah 7 x 8?",
+            points: 2,
+            optionsJson: [
+              { id: "opt-1", label: "A", text: "54", isCorrect: false },
+              { id: "opt-2", label: "B", text: "56", isCorrect: true },
+            ],
+          },
+          {
+            moodleQuestionId: 902,
+            type: "mcma",
+            stem: "Bilangan prima?",
+            points: 3,
+            optionsJson: [
+              { id: "opt-3", label: "A", text: "2", isCorrect: true },
+              { id: "opt-4", label: "B", text: "4", isCorrect: false },
+              { id: "opt-5", label: "C", text: "5", isCorrect: true },
+            ],
+          },
+        ]),
+      },
+    };
+
+    const longTitle = `ASESMEN GANJIL MATEMATIKA ${"X".repeat(200)}`;
+    const callMoodle = vi.fn().mockResolvedValue({
+      success: true,
+      message: "ok",
+      data_json: JSON.stringify({
+        exams: [
+          {
+            id: 77,
+            moodle_quiz_id: 15,
+            source_type: "quiz",
+            course_id: 42,
+            course_name: "Matematika",
+            title: longTitle,
+            time_open: 1796000000,
+            time_close: 0,
+            duration_seconds: 0,
+            max_strikes: 3,
+            active_token: "ABCD123456789",
+            question_ids: [901, 902],
+          },
+        ],
+        questions: [
+          {
+            id: 901,
+            course_id: 42,
+            subject: "Matematika",
+            code: "MDL-Q-901",
+            type: "multichoice",
+            stem: "Berapakah 7 x 8?",
+            points: 2,
+            options: [
+              { id: "opt-1", label: "A", text: "54", isCorrect: false },
+              { id: "opt-2", label: "B", text: "56", isCorrect: true },
+            ],
+          },
+        ],
+      }),
+    });
+
+    const service = new MoodleSyncService(
+      db as unknown as PrismaClient,
+      callMoodle,
+    );
+    const count = await service.syncExamsFromMoodle();
+
+    expect(count).toBe(1);
+    expect(db.exam.create).toHaveBeenCalledTimes(1);
+    const createdExam = db.exam.create.mock.calls[0]?.[0]?.data;
+    expect(createdExam.moodleCbtId).toBe(77);
+    expect(createdExam.courseName).toBe("Matematika (MTK-7)");
+    expect(createdExam.title.length).toBeLessThanOrEqual(190);
+    expect(createdExam.activeToken.length).toBeLessThanOrEqual(10);
+    expect(createdExam.durationSeconds).toBe(5400);
+    expect(createdExam.timeClose.getTime()).toBeGreaterThan(
+      createdExam.timeOpen.getTime(),
+    );
+    expect(createdExam.questionsJson).toEqual([
+      {
+        slot: 1,
+        questionId: 901,
+        type: "multichoice_single",
+        stemHtml: "Berapakah 7 x 8?",
+        points: 2,
+        options: [
+          { key: "A", html: "54" },
+          { key: "B", html: "56" },
+        ],
+      },
+      {
+        slot: 2,
+        questionId: 902,
+        type: "multichoice_multi",
+        stemHtml: "Bilangan prima?",
+        points: 3,
+        options: [
+          { key: "A", html: "2" },
+          { key: "B", html: "4" },
+          { key: "C", html: "5" },
+        ],
+      },
+    ]);
+    expect(createdExam.answerKeysJson).toEqual({
+      "901": "B",
+      "902": "A,C",
+    });
+  });
 });
