@@ -38,6 +38,7 @@ export function useSyncApi() {
       const response = await apiRequest<SyncResult>("/api/sync", {
         method: "POST",
         body: { mode: "pull", entity },
+        timeoutMs: 90_000,
       });
       return unwrapApiResponse(response);
     } catch (err) {
