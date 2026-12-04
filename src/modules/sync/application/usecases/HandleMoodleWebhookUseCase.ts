@@ -71,6 +71,12 @@ export class HandleMoodleWebhookUseCase
         });
       }
 
+      if (event.extra?.fullSync === true || event.entity === "all") {
+        return await this.pullMasterDataUseCase.execute({
+          entity: "all",
+        });
+      }
+
       return await this.pullMasterDataUseCase.execute({
         entity: event.entity,
       });

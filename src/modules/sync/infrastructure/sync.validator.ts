@@ -4,6 +4,7 @@ export const syncEntitySchema = z.enum([
   "user",
   "cohort",
   "cohort_member",
+  "category",
   "course",
   "cbt",
   "question",
