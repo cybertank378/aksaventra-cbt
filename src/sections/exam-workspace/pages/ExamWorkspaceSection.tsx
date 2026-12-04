@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { type FC, useEffect, useState } from "react";
 import type { QuestionItemDTO } from "@/modules/exams/domain/dto/ExamSnapshotDTO";
 import { useExamApi } from "@/modules/exams/presentation/useExamApi";
+import { useUsersApi } from "@/modules/users/presentation/useUsersApi";
 import Button from "@/shared-ui/component/Button";
 import Card from "@/shared-ui/component/Card";
 import ExamWorkspaceView from "../organisms/ExamWorkspaceView";
@@ -14,6 +15,7 @@ export interface ExamWorkspaceSectionProps {
   examId?: string;
   examTitle?: string;
   studentName?: string;
+  studentUsername?: string;
   durationSeconds?: number;
   timeStartSec?: number;
   extraTimeSeconds?: number;
@@ -27,6 +29,7 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
   examId,
   examTitle: initialExamTitle,
   studentName: initialStudentName,
+  studentUsername: initialStudentUsername,
   durationSeconds: initialDurationSeconds,
   timeStartSec: initialTimeStartSec,
   extraTimeSeconds = 0,
@@ -37,6 +40,7 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
   const router = useRouter();
   const searchParams = useSearchParams();
   const { fetchExamSnapshot } = useExamApi();
+  const { fetchCurrentUser } = useUsersApi();
 
   const queryExamId = searchParams.get("examId") || undefined;
   const [resolvedExamId, setResolvedExamId] = useState(
@@ -55,11 +59,35 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
   const [timeStartSec, setTimeStartSec] = useState(
     initialTimeStartSec || Math.floor(Date.now() / 1000),
   );
-  const [studentName] = useState(initialStudentName || "Peserta Ujian");
+  const [studentName, setStudentName] = useState(
+    initialStudentName || "Peserta Ujian",
+  );
+  const [studentUsername, setStudentUsername] = useState<string | undefined>(
+    initialStudentUsername,
+  );
   const [isLoading, setIsLoading] = useState(
     !initialQuestions || initialQuestions.length === 0,
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCurrentUser()
+      .then((user) => {
+        if (!active || !user) return;
+        if (user.fullName && !initialStudentName) {
+          setStudentName(user.fullName);
+        }
+        if (user.username && !initialStudentUsername) {
+          setStudentUsername(user.username);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [fetchCurrentUser, initialStudentName, initialStudentUsername]);
 
   useEffect(() => {
     if (initialQuestions && initialQuestions.length > 0) {
@@ -176,6 +204,7 @@ export const ExamWorkspaceSection: FC<ExamWorkspaceSectionProps> = ({
         examId={resolvedExamId}
         examTitle={examTitle || "Asesmen CBT"}
         studentName={studentName}
+        studentUsername={studentUsername}
         durationSeconds={durationSeconds}
         timeStartSec={timeStartSec}
         extraTimeSeconds={extraTimeSeconds}

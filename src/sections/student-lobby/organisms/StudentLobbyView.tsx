@@ -301,12 +301,13 @@ export const StudentLobbyView: FC<StudentLobbyViewProps> = ({
             </p>
             <ul className="list-disc pl-4 space-y-1 text-slate-600">
               <li>
-                Ujian{" "}
-                <strong>
-                  wajib dikerjakan menggunakan Google Chrome resmi
-                </strong>
-                . Browser bawaan perangkat (Samsung Internet, Mi Browser,
-                Safari, Edge, WebView) maupun browser lain tidak diizinkan.
+                Perangkat <strong>Android dan Desktop non-Apple</strong> wajib
+                menggunakan <strong>Google Chrome resmi</strong>. Perangkat{" "}
+                <strong>Apple (iPhone/iPad/Mac)</strong> hanya diizinkan
+                menggunakan{" "}
+                <strong>Apple Safari atau Google Chrome resmi</strong>. Browser
+                bawaan lain (Samsung Internet, Mi Browser, OPPO/Vivo, Edge,
+                WebView) maupun browser pihak ketiga tidak diizinkan.
               </li>
               <li>
                 Ujian berlangsung dalam{" "}

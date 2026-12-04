@@ -208,15 +208,17 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
             <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-rose-600" />
             <div className="space-y-1 text-xs sm:text-sm">
               <p className="font-black text-rose-900">
-                Akses Ujian Diblokir: Wajib Menggunakan Google Chrome
+                Akses Ujian Diblokir: Wajib Menggunakan{" "}
+                {browserCheck.allowedBrowsersLabel}
               </p>
               <p className="text-rose-800 leading-relaxed">
                 {browserCheck.reason}
               </p>
               <p className="text-xs font-semibold text-rose-700">
-                Browser terdeteksi: {browserCheck.browserName}. Tutup browser
-                ini lalu buka kembali halaman ujian di aplikasi{" "}
-                <strong>Google Chrome</strong> resmi.
+                Perangkat: {browserCheck.deviceLabel} · Browser terdeteksi:{" "}
+                {browserCheck.browserName}. Tutup browser ini lalu buka kembali
+                halaman ujian di aplikasi{" "}
+                <strong>{browserCheck.allowedBrowsersLabel}</strong> resmi.
               </p>
             </div>
           </div>
