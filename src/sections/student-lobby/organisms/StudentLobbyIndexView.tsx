@@ -448,8 +448,18 @@ export const StudentLobbyIndexView: FC<StudentLobbyIndexViewProps> = ({
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
+                        {(exam.parentCategoryName || exam.subcategoryName) && (
+                          <p className="truncate text-[10px] font-semibold text-slate-400">
+                            {[exam.parentCategoryName, exam.subcategoryName]
+                              .filter(Boolean)
+                              .join(" > ")}
+                          </p>
+                        )}
                         <p className="truncate text-xs font-semibold text-[#0097a7]">
                           {exam.courseName || "Ujian CBT"}
+                          {exam.courseIdNumber
+                            ? ` (ID: ${exam.courseIdNumber})`
+                            : ""}
                         </p>
                         <h4 className="mt-0.5 text-base font-bold text-slate-900">
                           {exam.title}

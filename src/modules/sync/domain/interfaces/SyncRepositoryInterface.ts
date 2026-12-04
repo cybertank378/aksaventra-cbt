@@ -9,6 +9,9 @@ import type {
 
 export interface SyncRepositoryInterface {
   pullFromMoodle(action: string): Promise<MoodlePullPayload>;
+  upsertCategories?(
+    categories: NonNullable<MoodlePullPayload["categories"]>,
+  ): Promise<number>;
   upsertCourses(
     courses: NonNullable<MoodlePullPayload["courses"]>,
   ): Promise<number>;
@@ -43,9 +46,24 @@ export interface SyncRepositoryInterface {
     replaceCohort?: boolean;
   }): Promise<OutboundSyncResult>;
 
+  pushCategoryToMoodle?(input: {
+    id: string;
+    moodleCategoryId?: number | null;
+    name: string;
+    idNumber?: string | null;
+    parentId?: string | null;
+    parentMoodleId?: number | null;
+    isVisible?: boolean;
+  }): Promise<OutboundSyncResult>;
+
   pushSubjectToMoodle(input: {
     id: string;
     moodleCourseId?: number | null;
+    courseIdNumber?: string | null;
+    categoryId?: string | null;
+    moodleCategoryId?: number | null;
+    parentCategoryName?: string | null;
+    subcategoryName?: string | null;
     name: string;
     shortName?: string | null;
     description?: string | null;
@@ -79,7 +97,7 @@ export interface SyncRepositoryInterface {
   }): Promise<OutboundSyncResult>;
 
   deleteEntityInMoodle?(
-    entity: "course" | "cohort" | "user" | "cbt" | "question",
+    entity: "category" | "course" | "cohort" | "user" | "cbt" | "question",
     moodleId: number,
   ): Promise<OutboundSyncResult>;
 
@@ -101,4 +119,8 @@ export interface SyncRepositoryInterface {
   pushPendingLocalToMoodle?(): Promise<void>;
   pushPendingAttemptsToMoodle?(): Promise<AttemptPushSummary>;
   getPendingOutboundCounts?(): Promise<PendingOutboundCounts>;
+  pullMoodleQuizzesFallback?(
+    courseIds?: number[],
+  ): Promise<NonNullable<MoodlePullPayload["exams"]>>;
+  getLastExamSyncErrors?(): string[];
 }

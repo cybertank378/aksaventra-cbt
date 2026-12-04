@@ -2,9 +2,17 @@ import { type NextRequest, NextResponse } from "next/server";
 import { BaseController } from "@/core/base/BaseController";
 import { Result } from "@/core/base/Result";
 import { handleZodError } from "@/core/errors/handleZodError";
-import { requireRequestRole } from "@/security/serverAuth";
+import {
+  requireRequestRole,
+  verifyRequestSession,
+} from "@/security/serverAuth";
 import type { SubjectsService } from "../application/service/SubjectsService";
-import { createSubjectSchema, updateSubjectSchema } from "./subjects.validator";
+import {
+  createCategorySchema,
+  createSubjectSchema,
+  updateCategorySchema,
+  updateSubjectSchema,
+} from "./subjects.validator";
 
 const SUBJECT_MANAGER_ROLES = ["ADMIN", "TEACHER"] as const;
 
@@ -15,19 +23,131 @@ export class SubjectsController extends BaseController {
 
   public async getSubjects(request?: NextRequest): Promise<NextResponse> {
     try {
+      const session = request ? await verifyRequestSession(request) : null;
+      // Students only see courses whose parent Category, Subcategory, and Course are all visible.
+      // Admin & Teacher always see both hidden and visible courses.
+      const onlyStudentVisible = session?.role === "STUDENT";
       const detailed = request?.nextUrl.searchParams.get("detailed") === "true";
       if (detailed) {
-        const subjects = await this.subjectsService.getAllDetailed();
+        const subjects = await this.subjectsService.getAllDetailed({
+          onlyStudentVisible,
+        });
         return NextResponse.json(
           { success: true, data: subjects },
           { headers: { "Cache-Control": "no-store" } },
         );
       }
-      const names = await this.subjectsService.getAllNames();
+      const names = await this.subjectsService.getAllNames({
+        onlyStudentVisible,
+      });
       return NextResponse.json(
         { success: true, data: names },
         { headers: { "Cache-Control": "no-store" } },
       );
+    } catch (err: unknown) {
+      return this.handleUnexpectedError(err);
+    }
+  }
+
+  public async getCategories(request?: NextRequest): Promise<NextResponse> {
+    try {
+      const session = request ? await verifyRequestSession(request) : null;
+      const onlyStudentVisible = session?.role === "STUDENT";
+      const categories = await this.subjectsService.getAllCategories({
+        onlyStudentVisible,
+      });
+      return NextResponse.json(
+        { success: true, data: categories },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    } catch (err: unknown) {
+      return this.handleUnexpectedError(err);
+    }
+  }
+
+  public async createCategory(request: NextRequest): Promise<NextResponse> {
+    try {
+      const { errorResponse } = await requireRequestRole(
+        request,
+        SUBJECT_MANAGER_ROLES,
+      );
+      if (errorResponse) {
+        return errorResponse;
+      }
+      const body = await request.json();
+      const parsed = createCategorySchema.safeParse(body);
+      if (!parsed.success) {
+        return this.handleResult(Result.fail(handleZodError(parsed.error)));
+      }
+      const created = await this.subjectsService.createCategory(parsed.data);
+      return NextResponse.json(
+        { success: true, data: created },
+        { status: 201 },
+      );
+    } catch (err: unknown) {
+      return this.handleUnexpectedError(err);
+    }
+  }
+
+  public async updateCategory(
+    id: string,
+    request: NextRequest,
+  ): Promise<NextResponse> {
+    try {
+      const { errorResponse } = await requireRequestRole(
+        request,
+        SUBJECT_MANAGER_ROLES,
+      );
+      if (errorResponse) {
+        return errorResponse;
+      }
+      const body = await request.json();
+      const parsed = updateCategorySchema.safeParse(body);
+      if (!parsed.success) {
+        return this.handleResult(Result.fail(handleZodError(parsed.error)));
+      }
+      const updated = await this.subjectsService.updateCategory(
+        id,
+        parsed.data,
+      );
+      if (!updated) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: { message: "Kategori course tidak ditemukan" },
+          },
+          { status: 404 },
+        );
+      }
+      return NextResponse.json({ success: true, data: updated });
+    } catch (err: unknown) {
+      return this.handleUnexpectedError(err);
+    }
+  }
+
+  public async deleteCategory(
+    id: string,
+    request: NextRequest,
+  ): Promise<NextResponse> {
+    try {
+      const { errorResponse } = await requireRequestRole(
+        request,
+        SUBJECT_MANAGER_ROLES,
+      );
+      if (errorResponse) {
+        return errorResponse;
+      }
+      const deleted = await this.subjectsService.deleteCategory(id);
+      if (!deleted) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: { message: "Kategori course tidak ditemukan" },
+          },
+          { status: 404 },
+        );
+      }
+      return NextResponse.json({ success: true, data: { id } });
     } catch (err: unknown) {
       return this.handleUnexpectedError(err);
     }

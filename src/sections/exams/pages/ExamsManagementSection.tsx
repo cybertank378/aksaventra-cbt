@@ -112,15 +112,14 @@ export const ExamsManagementSection: FC<ExamsManagementSectionProps> = ({
     if (filter !== "ALL" && e.status !== filter) {
       return false;
     }
-    if (selectedCourse !== "ALL" && e.course !== selectedCourse) {
+    if (
+      selectedCourse !== "ALL" &&
+      e.course.trim().toLowerCase() !== selectedCourse.trim().toLowerCase()
+    ) {
       return false;
     }
     return true;
   });
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, filter, selectedCourse]);
 
   const totalPages = Math.max(
     1,
@@ -144,11 +143,20 @@ export const ExamsManagementSection: FC<ExamsManagementSectionProps> = ({
     <div className="flex flex-col gap-6 w-full">
       <ExamFilterBar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setCurrentPage(1);
+        }}
         filter={filter}
-        onFilterChange={setFilter}
+        onFilterChange={(val) => {
+          setFilter(val);
+          setCurrentPage(1);
+        }}
         selectedCourse={selectedCourse}
-        onCourseChange={setSelectedCourse}
+        onCourseChange={(val) => {
+          setSelectedCourse(val);
+          setCurrentPage(1);
+        }}
         courses={availableCourses}
         isLoading={isLoading}
         onRefresh={() => fetchExamsList()}

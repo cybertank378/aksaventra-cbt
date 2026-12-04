@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { getCurrentUser } from "@/modules/auth/shared/server/serverAuth";
 import CreateExamSection from "@/sections/exams/pages/CreateExamSection";
 
@@ -12,5 +13,9 @@ export const instant = false;
 
 export default async function NewExamPage() {
   const user = await getCurrentUser();
-  return <CreateExamSection userRole={user?.role ?? "TEACHER"} />;
+  return (
+    <Suspense fallback={null}>
+      <CreateExamSection userRole={user?.role ?? "TEACHER"} />
+    </Suspense>
+  );
 }

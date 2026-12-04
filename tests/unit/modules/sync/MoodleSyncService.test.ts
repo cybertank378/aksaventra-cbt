@@ -793,4 +793,192 @@ describe("MoodleSyncService Bidirectional Sync", () => {
     expect(db.exam.create.mock.calls[2]?.[0]?.data?.questionsJson).toEqual([]);
     expect(db.exam.create.mock.calls[3]?.[0]?.data?.moodleCbtId).toBe(103);
   });
+
+  it("handleWebhookEvent triggers full pull_all sync when extra.fullSync is true even if entity is user", async () => {
+    const db = createMockDb();
+    const callMoodle = vi.fn().mockImplementation(async (wsfn, params) => {
+      if (wsfn === "mod_cbt_sync_master" && params?.action === "pull_all") {
+        return {
+          success: true,
+          message: "ok",
+          data_json: JSON.stringify({
+            courses: [{ id: 2, name: "Informatika" }],
+            classes: [],
+            students: [],
+            questions: [],
+            exams: [
+              {
+                id: 55,
+                course_id: 2,
+                course_name: "Informatika",
+                title: "PTS Informatika",
+                time_open: 0,
+                time_close: 0,
+                duration_seconds: 3600,
+                max_strikes: 3,
+                source_type: "quiz",
+                moodle_quiz_id: 12,
+              },
+            ],
+          }),
+        };
+      }
+      return { success: true, message: "ok", data_json: "{}" };
+    });
+
+    const service = new MoodleSyncService(
+      db as unknown as PrismaClient,
+      callMoodle,
+    );
+    const res = await service.handleWebhookEvent({
+      entity: "user",
+      action: "updated",
+      objectId: 2,
+      extra: { source: "moodle_cli_sync_remote", fullSync: true },
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.counts.courses).toBe(1);
+    expect(res.counts.exams).toBe(1);
+    expect(callMoodle).toHaveBeenCalledWith(
+      "mod_cbt_sync_master",
+      expect.objectContaining({ action: "pull_all" }),
+    );
+  });
+
+  it("falls back to mod_quiz_get_quizzes_by_courses when legacy mod_cbt returns exams without source_type", async () => {
+    const db = createMockDb();
+    const callMoodle = vi.fn().mockImplementation(async (wsfn, params) => {
+      if (wsfn === "mod_cbt_sync_master" && params?.action === "pull_all") {
+        return {
+          success: true,
+          message: "ok",
+          data_json: JSON.stringify({
+            courses: [
+              { id: 2, name: "Informatika Kelas 9" },
+              { id: 3, name: "Matematika Kelas 9" },
+            ],
+            classes: [],
+            students: [],
+            questions: [],
+            // Legacy mod_cbt response: only sample CBT row, no source_type field
+            exams: [
+              {
+                id: 1,
+                course_id: 2,
+                course_name: "Informatika Kelas 9",
+                title: "Simulasi Ujian CBT Aksaventra",
+                time_open: 0,
+                time_close: 0,
+                duration_seconds: 7200,
+                max_strikes: 3,
+              },
+            ],
+          }),
+        };
+      }
+      if (wsfn === "mod_quiz_get_quizzes_by_courses") {
+        return {
+          quizzes: [
+            {
+              id: 14,
+              course: 3,
+              name: "PAS Matematika Kelas 9",
+              intro: "<p>Ujian PAS</p>",
+              timeopen: 1794700000,
+              timeclose: 1794786400,
+              timelimit: 5400,
+            },
+          ],
+        };
+      }
+      return { success: true, message: "ok", data_json: "{}" };
+    });
+
+    const service = new MoodleSyncService(
+      db as unknown as PrismaClient,
+      callMoodle,
+    );
+    const res = await service.pullAllFromMoodle();
+
+    expect(res.success).toBe(true);
+    expect(res.counts.exams).toBe(2);
+    expect(callMoodle).toHaveBeenCalledWith(
+      "mod_quiz_get_quizzes_by_courses",
+      expect.objectContaining({
+        "courseids[0]": 2,
+        "courseids[1]": 3,
+      }),
+    );
+    expect(db.exam.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          moodleCbtId: 500014,
+          title: "PAS Matematika Kelas 9",
+        }),
+      }),
+    );
+  });
+
+  it("surfaces non-fatal exam upsert errors instead of swallowing them silently", async () => {
+    const db = {
+      ...createMockDb(),
+      exam: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi
+          .fn()
+          .mockResolvedValueOnce({ id: "ex-ok" })
+          .mockRejectedValueOnce(
+            new Error("Invalid value for durationSeconds"),
+          ),
+      },
+    };
+
+    const callMoodle = vi.fn().mockResolvedValue({
+      success: true,
+      message: "ok",
+      data_json: JSON.stringify({
+        courses: [],
+        classes: [],
+        students: [],
+        questions: [],
+        exams: [
+          {
+            id: 21,
+            course_id: 2,
+            course_name: "Kimia",
+            title: "PTS Kimia",
+            time_open: 0,
+            time_close: 0,
+            duration_seconds: 3600,
+            max_strikes: 3,
+            source_type: "quiz",
+          },
+          {
+            id: 22,
+            course_id: 2,
+            course_name: "Fisika",
+            title: "PTS Fisika",
+            time_open: 0,
+            time_close: 0,
+            duration_seconds: 3600,
+            max_strikes: 3,
+            source_type: "quiz",
+          },
+        ],
+      }),
+    });
+
+    const service = new MoodleSyncService(
+      db as unknown as PrismaClient,
+      callMoodle,
+    );
+    const res = await service.pullAllFromMoodle();
+
+    expect(res.counts.exams).toBe(1);
+    expect(res.success).toBe(false);
+    expect(res.errors.some((e) => e.includes("Exam #22 (PTS Fisika)"))).toBe(
+      true,
+    );
+  });
 });
