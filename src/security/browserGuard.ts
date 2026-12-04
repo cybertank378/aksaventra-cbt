@@ -1,13 +1,27 @@
 /**
- * Aksaventra CBT Chrome-Only Browser Enforcement Guard
+ * Aksaventra CBT Device-Aware Browser Enforcement Guard
  *
- * Enforces that all exams MUST run inside genuine Google Chrome
- * (Desktop Chrome, Android Chrome, or iOS Chrome / CriOS).
- * Rejects built-in OEM browsers (Samsung Internet, Mi Browser, Vivo/OPPO/HeyTap,
- * Huawei Browser, Safari, Microsoft Edge), in-app WebViews, alternative browsers
- * (Firefox, Opera, Brave, Vivaldi, UC, DuckDuckGo, Arc, Yandex, etc.), and
- * automated / headless AI browser agents (Playwright, Puppeteer, Selenium).
+ * Enforces strict platform + browser exam rules:
+ * - Android devices: ONLY genuine Google Chrome is allowed.
+ * - Apple devices (iPhone/iPad iOS/iPadOS & Mac macOS): ONLY genuine Apple Safari
+ *   or genuine Google Chrome (CriOS / Desktop Chrome) is allowed.
+ * - Other desktop platforms (Windows / Linux / ChromeOS): ONLY genuine Google Chrome is allowed.
+ *
+ * Rejects built-in Android OEM browsers (Samsung Internet, Mi Browser, Vivo/OPPO/HeyTap,
+ * Huawei Browser, Amazon Silk), in-app WebViews (Android WebView, iOS WKWebView, WhatsApp,
+ * Instagram, Facebook, LINE, TikTok, Google App), Microsoft Edge, alternative browsers
+ * (Firefox, Opera, Brave, Vivaldi, UC, DuckDuckGo, Arc, Yandex, etc.), AI browsers
+ * (ChatGPT Atlas, Perplexity Comet, Dia), and automation agents (WebDriver/Headless).
  */
+
+export type DevicePlatform =
+  | "ANDROID"
+  | "APPLE_IOS"
+  | "APPLE_MACOS"
+  | "WINDOWS"
+  | "LINUX"
+  | "CHROMEOS"
+  | "UNKNOWN";
 
 export interface NavigatorUABrandVersion {
   brand: string;
@@ -18,12 +32,23 @@ export interface BrowserSignals {
   userAgent: string;
   brands?: NavigatorUABrandVersion[];
   secChUa?: string;
+  secChUaPlatform?: string;
+  maxTouchPoints?: number;
   isBrave?: boolean;
   webdriver?: boolean;
 }
 
+export interface DeviceInfo {
+  platform: DevicePlatform;
+  label: string;
+  allowedBrowsersLabel: string;
+}
+
 export interface BrowserCheckResult {
   allowed: boolean;
+  devicePlatform: DevicePlatform;
+  deviceLabel: string;
+  allowedBrowsersLabel: string;
   browserName: string;
   isBuiltInOrWebView: boolean;
   isAutomation: boolean;
@@ -84,6 +109,11 @@ const DISALLOWED_UA_RULES: DisallowedBrowserRule[] = [
   {
     pattern: /\bSnapchat\b/i,
     name: "Browser Bawaan Snapchat",
+    isBuiltInOrWebView: true,
+  },
+  {
+    pattern: /\bTelegram\b/i,
+    name: "Browser Bawaan Telegram",
     isBuiltInOrWebView: true,
   },
   // OEM Built-in Mobile Browsers
@@ -154,14 +184,14 @@ const DISALLOWED_UA_RULES: DisallowedBrowserRule[] = [
     isBuiltInOrWebView: false,
   },
   {
-    pattern: /\bDuckDuckGo\//i,
+    pattern: /\b(DuckDuckGo|Ddg)\//i,
     name: "DuckDuckGo Browser",
     isBuiltInOrWebView: false,
   },
   {
     pattern:
-      /\b(Puffin|PHX\/|Phoenix|Kiwi|AlohaBrowser|QQBrowser|baiduboxapp|SogouMobileBrowser)\b/i,
-    name: "Browser Pihak Ketiga Non-Chrome",
+      /\b(Puffin|PHX\/|Phoenix|Kiwi|AlohaBrowser|QQBrowser|baiduboxapp|SogouMobileBrowser|ArcMobile)\b/i,
+    name: "Browser Pihak Ketiga Tidak Diizinkan",
     isBuiltInOrWebView: false,
   },
   {
@@ -209,38 +239,128 @@ function parseSecChUaBrands(secChUa?: string): NavigatorUABrandVersion[] {
 }
 
 /**
- * Pure browser validation helper usable on both client and server.
+ * Detects device OS / platform from User-Agent, Sec-CH-UA-Platform, and touch points.
+ */
+export function detectDevicePlatform(signals: BrowserSignals): DeviceInfo {
+  const ua = (signals.userAgent || "").trim();
+  const platformHint = (signals.secChUaPlatform || "")
+    .replaceAll('"', "")
+    .trim();
+  const touchPoints = signals.maxTouchPoints ?? 0;
+
+  if (/\bAndroid\b/i.test(ua) || /^Android$/i.test(platformHint)) {
+    return {
+      platform: "ANDROID",
+      label: "Android",
+      allowedBrowsersLabel: "Google Chrome",
+    };
+  }
+
+  if (
+    /\b(iPhone|iPod|iPad)\b/i.test(ua) ||
+    /^(iOS|iPadOS)$/i.test(platformHint) ||
+    (/\bMacintosh\b/i.test(ua) && touchPoints > 1)
+  ) {
+    const isIpad =
+      /\biPad\b/i.test(ua) ||
+      /^iPadOS$/i.test(platformHint) ||
+      (/\bMacintosh\b/i.test(ua) && touchPoints > 1);
+    return {
+      platform: "APPLE_IOS",
+      label: isIpad ? "Apple iPad (iPadOS)" : "Apple iPhone (iOS)",
+      allowedBrowsersLabel: "Apple Safari atau Google Chrome",
+    };
+  }
+
+  if (
+    /\b(Macintosh|Mac OS X|MacIntel)\b/i.test(ua) ||
+    /^macOS$/i.test(platformHint)
+  ) {
+    return {
+      platform: "APPLE_MACOS",
+      label: "Apple Mac (macOS)",
+      allowedBrowsersLabel: "Apple Safari atau Google Chrome",
+    };
+  }
+
+  if (/\bCrOS\b/i.test(ua) || /^Chrome OS$/i.test(platformHint)) {
+    return {
+      platform: "CHROMEOS",
+      label: "Chromebook (ChromeOS)",
+      allowedBrowsersLabel: "Google Chrome",
+    };
+  }
+
+  if (/\bWindows\b/i.test(ua) || /^Windows$/i.test(platformHint)) {
+    return {
+      platform: "WINDOWS",
+      label: "Windows",
+      allowedBrowsersLabel: "Google Chrome",
+    };
+  }
+
+  if (/\bLinux\b/i.test(ua) || /^Linux$/i.test(platformHint)) {
+    return {
+      platform: "LINUX",
+      label: "Linux",
+      allowedBrowsersLabel: "Google Chrome",
+    };
+  }
+
+  return {
+    platform: "UNKNOWN",
+    label: "Perangkat Tidak Dikenali",
+    allowedBrowsersLabel: "Google Chrome",
+  };
+}
+
+/**
+ * Pure device-aware browser validation helper usable on both client and server.
+ * - Android & non-Apple devices: ONLY Google Chrome.
+ * - Apple devices (iPhone/iPad/Mac): ONLY Apple Safari or Google Chrome.
  */
 export function detectBrowserFromSignals(
   signals: BrowserSignals,
 ): BrowserCheckResult {
   const ua = (signals.userAgent || "").trim();
+  const device = detectDevicePlatform(signals);
+
+  const makeResult = (
+    allowed: boolean,
+    browserName: string,
+    reason: string,
+    opts: { isBuiltInOrWebView?: boolean; isAutomation?: boolean } = {},
+  ): BrowserCheckResult => ({
+    allowed,
+    devicePlatform: device.platform,
+    deviceLabel: device.label,
+    allowedBrowsersLabel: device.allowedBrowsersLabel,
+    browserName,
+    isBuiltInOrWebView: Boolean(opts.isBuiltInOrWebView),
+    isAutomation: Boolean(opts.isAutomation),
+    reason,
+  });
 
   // 1. Block browser automation / AI browser agents immediately
   if (signals.webdriver === true) {
-    return {
-      allowed: false,
-      browserName: "Browser Otomatisasi (WebDriver / AI Agent)",
-      isBuiltInOrWebView: false,
-      isAutomation: true,
-      reason:
-        "Browser otomatisasi atau agen AI (WebDriver) terdeteksi dan diblokir. Gunakan Google Chrome resmi.",
-    };
+    return makeResult(
+      false,
+      "Browser Otomatisasi (WebDriver / AI Agent)",
+      `Browser otomatisasi atau agen AI (WebDriver) terdeteksi pada ${device.label} dan diblokir. Gunakan ${device.allowedBrowsersLabel} resmi.`,
+      { isAutomation: true },
+    );
   }
 
   // 2. Block Brave browser (which hides itself in UA string)
   if (signals.isBrave === true) {
-    return {
-      allowed: false,
-      browserName: "Brave Browser",
-      isBuiltInOrWebView: false,
-      isAutomation: false,
-      reason:
-        "Terdeteksi Brave Browser. Seluruh ujian wajib dikerjakan menggunakan Google Chrome resmi.",
-    };
+    return makeResult(
+      false,
+      "Brave Browser",
+      `Terdeteksi Brave Browser pada perangkat ${device.label}. Ujian pada ${device.label} hanya diizinkan menggunakan ${device.allowedBrowsersLabel} resmi.`,
+    );
   }
 
-  // 3. Check User-Agent Client Hints (brands or Sec-CH-UA header)
+  // 3. Check User-Agent Client Hints (brands or Sec-CH-UA header; Safari does not send these)
   const brands =
     signals.brands && signals.brands.length > 0
       ? signals.brands
@@ -250,13 +370,15 @@ export function detectBrowserFromSignals(
     for (const b of brands) {
       for (const disallowed of DISALLOWED_BRAND_PATTERNS) {
         if (disallowed.pattern.test(b.brand)) {
-          return {
-            allowed: false,
-            browserName: disallowed.name,
-            isBuiltInOrWebView: /Edge|Samsung/i.test(disallowed.name),
-            isAutomation: /Headless/i.test(disallowed.name),
-            reason: `Terdeteksi ${disallowed.name}. Ujian hanya dapat dikerjakan melalui Google Chrome resmi.`,
-          };
+          return makeResult(
+            false,
+            disallowed.name,
+            `Terdeteksi ${disallowed.name} pada perangkat ${device.label}. Hanya ${device.allowedBrowsersLabel} resmi yang diizinkan.`,
+            {
+              isBuiltInOrWebView: /Edge|Samsung/i.test(disallowed.name),
+              isAutomation: /Headless/i.test(disallowed.name),
+            },
+          );
         }
       }
     }
@@ -268,96 +390,146 @@ export function detectBrowserFromSignals(
       const meaningfulBrand =
         brands.find((b) => !/not.*brand|chromium/i.test(b.brand))?.brand ||
         "Browser Chromium Non-Chrome";
-      return {
-        allowed: false,
-        browserName: meaningfulBrand,
-        isBuiltInOrWebView: true,
-        isAutomation: false,
-        reason: `Terdeteksi ${meaningfulBrand} (bukan Google Chrome resmi). Silakan buka ujian menggunakan Google Chrome.`,
-      };
+      return makeResult(
+        false,
+        meaningfulBrand,
+        `Terdeteksi ${meaningfulBrand} pada perangkat ${device.label}. Silakan buka ujian menggunakan ${device.allowedBrowsersLabel} resmi.`,
+        { isBuiltInOrWebView: true },
+      );
     }
   }
 
-  // 4. Inspect User-Agent against known disallowed built-in, WebView, and alternative browsers
+  // 4. Inspect User-Agent against known disallowed built-in OEM, WebView, AI, and alternative browsers
   for (const rule of DISALLOWED_UA_RULES) {
     if (rule.pattern.test(ua)) {
-      return {
-        allowed: false,
-        browserName: rule.name,
-        isBuiltInOrWebView: rule.isBuiltInOrWebView,
-        isAutomation: Boolean(rule.isAutomation),
-        reason: `Terdeteksi ${rule.name}. Seluruh ujian wajib menggunakan Google Chrome resmi, bukan browser bawaan atau browser lain.`,
-      };
+      return makeResult(
+        false,
+        rule.name,
+        `Terdeteksi ${rule.name} pada perangkat ${device.label}. Perangkat ${device.label} hanya diizinkan menggunakan ${device.allowedBrowsersLabel} resmi.`,
+        {
+          isBuiltInOrWebView: rule.isBuiltInOrWebView,
+          isAutomation: rule.isAutomation,
+        },
+      );
     }
   }
 
   // 5. Detect Android generic WebView ("Version/4.0 Chrome/...")
   if (
-    /\bAndroid\b/i.test(ua) &&
+    device.platform === "ANDROID" &&
     /\bVersion\/\d/i.test(ua) &&
     /\bChrome\//i.test(ua)
   ) {
-    return {
-      allowed: false,
-      browserName: "Android WebView (Browser Bawaan)",
-      isBuiltInOrWebView: true,
-      isAutomation: false,
-      reason:
-        "Terdeteksi browser bawaan / WebView Android. Silakan buka alamat ujian langsung di aplikasi Google Chrome.",
-    };
+    return makeResult(
+      false,
+      "Android WebView (Browser Bawaan)",
+      "Terdeteksi browser bawaan / WebView pada perangkat Android. Perangkat Android hanya diizinkan menggunakan aplikasi Google Chrome resmi.",
+      { isBuiltInOrWebView: true },
+    );
   }
 
-  // 6. Accept genuine Google Chrome on iOS (CriOS/)
-  if (/\bCriOS\/\d+/i.test(ua)) {
-    return {
-      allowed: true,
-      browserName: "Google Chrome (iOS)",
-      isBuiltInOrWebView: false,
-      isAutomation: false,
-      reason: "Google Chrome (iOS) terverifikasi.",
-    };
+  // 6. Apple iOS / iPadOS devices: ONLY genuine Apple Safari or Google Chrome (CriOS) allowed
+  if (device.platform === "APPLE_IOS") {
+    if (/\bCriOS\/\d+/i.test(ua)) {
+      return makeResult(
+        true,
+        "Google Chrome (iOS)",
+        `Google Chrome pada ${device.label} terverifikasi.`,
+      );
+    }
+
+    // Genuine Apple Safari on iOS/iPadOS always includes Version/X and Safari/X without Chrome/
+    if (
+      /\bVersion\/\d+/i.test(ua) &&
+      /\bSafari\/\d+/i.test(ua) &&
+      !/\bChrome\/\d+/i.test(ua)
+    ) {
+      return makeResult(
+        true,
+        "Apple Safari (iOS)",
+        `Apple Safari pada ${device.label} terverifikasi.`,
+      );
+    }
+
+    // Embedded iOS WKWebView (missing Version/ or Safari/) or unsupported iOS browser
+    return makeResult(
+      false,
+      "iOS In-App WebView / Browser Tidak Didukung",
+      `Terdeteksi WebView dalam aplikasi atau browser selain Safari/Chrome pada ${device.label}. Buka alamat ujian langsung di aplikasi Apple Safari atau Google Chrome resmi.`,
+      { isBuiltInOrWebView: true },
+    );
   }
 
-  // 7. Detect Safari (macOS / iOS built-in browser without Chrome/CriOS)
+  // 7. Apple macOS devices: ONLY genuine Apple Safari or Google Chrome allowed
+  if (device.platform === "APPLE_MACOS") {
+    if (
+      /\bVersion\/\d+/i.test(ua) &&
+      /\bSafari\/\d+/i.test(ua) &&
+      !/\bChrome\/\d+/i.test(ua)
+    ) {
+      return makeResult(
+        true,
+        "Apple Safari (macOS)",
+        `Apple Safari pada ${device.label} terverifikasi.`,
+      );
+    }
+
+    if (/\bChrome\/\d+/i.test(ua)) {
+      return makeResult(
+        true,
+        "Google Chrome (macOS)",
+        `Google Chrome pada ${device.label} terverifikasi.`,
+      );
+    }
+
+    return makeResult(
+      false,
+      "Browser Tidak Didukung (macOS)",
+      `Browser pada ${device.label} tidak diizinkan. Gunakan Apple Safari atau Google Chrome resmi.`,
+      { isBuiltInOrWebView: true },
+    );
+  }
+
+  // 8. Android & all non-Apple devices (Windows, Linux, ChromeOS): ONLY genuine Google Chrome allowed
   if (/\bSafari\/\d+/i.test(ua) && !/\bChrome\/\d+/i.test(ua)) {
-    return {
-      allowed: false,
-      browserName: "Apple Safari (Browser Bawaan)",
-      isBuiltInOrWebView: true,
-      isAutomation: false,
-      reason:
-        "Terdeteksi Safari (browser bawaan perangkat Apple). Seluruh ujian wajib menggunakan Google Chrome resmi.",
-    };
+    return makeResult(
+      false,
+      "Browser Berbasis WebKit / Safari Non-Apple",
+      `Browser ini tidak diizinkan pada perangkat ${device.label}. Gunakan Google Chrome resmi.`,
+      { isBuiltInOrWebView: true },
+    );
   }
 
-  // 8. Accept genuine Google Chrome on Desktop / Android / ChromeOS
   if (/\bChrome\/\d+/i.test(ua)) {
-    return {
-      allowed: true,
-      browserName: "Google Chrome",
-      isBuiltInOrWebView: false,
-      isAutomation: false,
-      reason: "Google Chrome terverifikasi.",
-    };
+    const label =
+      device.platform === "ANDROID"
+        ? "Google Chrome (Android)"
+        : "Google Chrome";
+    return makeResult(
+      true,
+      label,
+      `${label} pada perangkat ${device.label} terverifikasi.`,
+    );
   }
 
-  return {
-    allowed: false,
-    browserName: "Browser Tidak Dikenali",
-    isBuiltInOrWebView: true,
-    isAutomation: false,
-    reason:
-      "Browser Anda tidak dikenali sebagai Google Chrome resmi. Silakan buka ujian menggunakan Google Chrome.",
-  };
+  return makeResult(
+    false,
+    "Browser Tidak Dikenali",
+    `Browser pada perangkat ${device.label} tidak dikenali. Hanya ${device.allowedBrowsersLabel} resmi yang diizinkan.`,
+    { isBuiltInOrWebView: true },
+  );
 }
 
 /**
- * Runs Chrome-only verification in the current browser environment.
+ * Runs device-aware browser verification in the current browser environment.
  */
 export function checkCurrentBrowser(): BrowserCheckResult {
   if (typeof window === "undefined" || typeof navigator === "undefined") {
     return {
       allowed: true,
+      devicePlatform: "UNKNOWN",
+      deviceLabel: "SSR",
+      allowedBrowsersLabel: "Google Chrome",
       browserName: "SSR",
       isBuiltInOrWebView: false,
       isAutomation: false,
@@ -366,13 +538,18 @@ export function checkCurrentBrowser(): BrowserCheckResult {
   }
 
   const nav = navigator as Navigator & {
-    userAgentData?: { brands?: NavigatorUABrandVersion[] };
+    userAgentData?: {
+      brands?: NavigatorUABrandVersion[];
+      platform?: string;
+    };
     brave?: { isBrave?: () => Promise<boolean> };
   };
 
   return detectBrowserFromSignals({
     userAgent: nav.userAgent || "",
     brands: nav.userAgentData?.brands,
+    secChUaPlatform: nav.userAgentData?.platform,
+    maxTouchPoints: nav.maxTouchPoints || 0,
     isBrave: Boolean(nav.brave),
     webdriver: Boolean(nav.webdriver),
   });
@@ -387,10 +564,14 @@ export function checkServerRequestBrowser(
 ): BrowserCheckResult {
   const userAgent = headers.get("user-agent") || "";
   const secChUa = headers.get("sec-ch-ua") || "";
+  const secChUaPlatform = headers.get("sec-ch-ua-platform") || "";
 
   if (!userAgent.trim() && !secChUa.trim() && process.env.NODE_ENV === "test") {
     return {
       allowed: true,
+      devicePlatform: "UNKNOWN",
+      deviceLabel: "Test Runner",
+      allowedBrowsersLabel: "Google Chrome",
       browserName: "Test Runner",
       isBuiltInOrWebView: false,
       isAutomation: false,
@@ -401,5 +582,6 @@ export function checkServerRequestBrowser(
   return detectBrowserFromSignals({
     userAgent,
     secChUa,
+    secChUaPlatform,
   });
 }

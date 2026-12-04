@@ -2,8 +2,10 @@ import type { PrismaClient } from "@prisma/client";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
 import type {
+  AttemptPushSummary,
   MoodleWebhookPayload,
   OutboundSyncResult,
+  PendingOutboundCounts,
   SyncResult,
 } from "../domain/dto/SyncDTO";
 import {
@@ -174,6 +176,18 @@ export class MoodleSyncService {
     seatPrefix?: string;
   }): Promise<OutboundSyncResult> {
     return await this.repository.enrollStudentsInMoodle(input);
+  }
+
+  public async pushPendingLocalToMoodle(): Promise<void> {
+    await this.repository.pushPendingLocalToMoodle();
+  }
+
+  public async pushPendingAttemptsToMoodle(): Promise<AttemptPushSummary> {
+    return await this.repository.pushPendingAttemptsToMoodle();
+  }
+
+  public async getPendingOutboundCounts(): Promise<PendingOutboundCounts> {
+    return await this.repository.getPendingOutboundCounts();
   }
 }
 

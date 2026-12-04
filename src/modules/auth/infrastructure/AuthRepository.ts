@@ -13,6 +13,24 @@ import type {
 export class AuthRepository implements AuthRepositoryInterface {
   constructor(private readonly db: PrismaClient = defaultPrisma) {}
 
+  /**
+   * Direct `moodle.mdl_*` cross-database queries are only supported when
+   * Aksaventra CBT shares a MariaDB/MySQL server with Moodle. On PostgreSQL,
+   * `moodle.mdl_*` refers to a schema inside the CBT database and fails.
+   */
+  private canQueryMoodleCrossDb(): boolean {
+    const provider = (process.env.DATABASE_PROVIDER || "").trim().toLowerCase();
+    const url = (process.env.DATABASE_URL || "").trim().toLowerCase();
+    if (
+      provider === "postgresql" ||
+      url.startsWith("postgres:") ||
+      url.startsWith("postgresql:")
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   private async resolveMoodleUserRole(
     moodleUserId: number,
     username: string,
@@ -40,58 +58,60 @@ export class AuthRepository implements AuthRepositoryInterface {
       // Ignore local lookup error
     }
 
-    // 2. Check Moodle siteadmins & mdl_role_assignments if Moodle DB is directly queryable
-    try {
-      const siteAdmins = (await this.db.$queryRaw`
-        SELECT value FROM moodle.mdl_config WHERE name = 'siteadmins' LIMIT 1
-      `) as Array<{ value: string }>;
-      const adminIds =
-        siteAdmins?.[0]?.value?.split(",")?.map((s) => s.trim()) || [];
-      if (adminIds.includes(String(moodleUserId))) {
-        return "ADMIN";
-      }
-
-      const roleRows = (await this.db.$queryRaw`
-        SELECT r.shortname, ctx.contextlevel
-          FROM moodle.mdl_role_assignments ra
-          JOIN moodle.mdl_role r ON r.id = ra.roleid
-          JOIN moodle.mdl_context ctx ON ctx.id = ra.contextid
-         WHERE ra.userid = ${moodleUserId}
-      `) as Array<{ shortname: string; contextlevel?: number }>;
-
-      let hasTeacher = false;
-      let hasSystemManager = false;
-      let hasOtherManager = false;
-      let hasProctor = false;
-      for (const rr of roleRows ?? []) {
-        const short = (rr.shortname || "").trim().toLowerCase();
-        const ctxLevel = Number(rr.contextlevel ?? 0);
-        if (short === "coursecreator" || short === "editingteacher") {
-          hasTeacher = true;
-        } else if (short === "manager") {
-          if (ctxLevel === 10) {
-            hasSystemManager = true;
-          } else {
-            hasOtherManager = true;
-          }
-        } else if (short === "teacher") {
-          hasProctor = true;
+    // 2. Check Moodle siteadmins & mdl_role_assignments if Moodle DB is directly queryable (MariaDB/MySQL only)
+    if (this.canQueryMoodleCrossDb()) {
+      try {
+        const siteAdmins = (await this.db.$queryRaw`
+          SELECT value FROM moodle.mdl_config WHERE name = 'siteadmins' LIMIT 1
+        `) as Array<{ value: string }>;
+        const adminIds =
+          siteAdmins?.[0]?.value?.split(",")?.map((s) => s.trim()) || [];
+        if (adminIds.includes(String(moodleUserId))) {
+          return "ADMIN";
         }
+
+        const roleRows = (await this.db.$queryRaw`
+          SELECT r.shortname, ctx.contextlevel
+            FROM moodle.mdl_role_assignments ra
+            JOIN moodle.mdl_role r ON r.id = ra.roleid
+            JOIN moodle.mdl_context ctx ON ctx.id = ra.contextid
+           WHERE ra.userid = ${moodleUserId}
+        `) as Array<{ shortname: string; contextlevel?: number }>;
+
+        let hasTeacher = false;
+        let hasSystemManager = false;
+        let hasOtherManager = false;
+        let hasProctor = false;
+        for (const rr of roleRows ?? []) {
+          const short = (rr.shortname || "").trim().toLowerCase();
+          const ctxLevel = Number(rr.contextlevel ?? 0);
+          if (short === "coursecreator" || short === "editingteacher") {
+            hasTeacher = true;
+          } else if (short === "manager") {
+            if (ctxLevel === 10) {
+              hasSystemManager = true;
+            } else {
+              hasOtherManager = true;
+            }
+          } else if (short === "teacher") {
+            hasProctor = true;
+          }
+        }
+        if (hasTeacher) {
+          return "TEACHER";
+        }
+        if (hasSystemManager) {
+          return "ADMIN";
+        }
+        if (hasOtherManager) {
+          return "TEACHER";
+        }
+        if (hasProctor) {
+          return "PROCTOR";
+        }
+      } catch {
+        // Ignore cross-database lookup error
       }
-      if (hasTeacher) {
-        return "TEACHER";
-      }
-      if (hasSystemManager) {
-        return "ADMIN";
-      }
-      if (hasOtherManager) {
-        return "TEACHER";
-      }
-      if (hasProctor) {
-        return "PROCTOR";
-      }
-    } catch {
-      // Ignore cross-database lookup error
     }
 
     return localRole ?? "STUDENT";
@@ -124,64 +144,66 @@ export class AuthRepository implements AuthRepositoryInterface {
       });
     }
 
-    // Fallback: Query Moodle database directly if user not yet synced in local DB
-    try {
-      const lowerUsername = trimmed.toLowerCase();
-      const moodleUsers = (await this.db.$queryRaw`
-        SELECT id, username, firstname, lastname, email, password, auth
-          FROM moodle.mdl_user
-         WHERE username = ${lowerUsername} AND deleted = 0
-         LIMIT 1
-      `) as Array<{
-        id: bigint | number;
-        username: string;
-        firstname: string;
-        lastname: string;
-        email: string;
-        password?: string;
-      }>;
+    // Fallback: Query Moodle database directly if user not yet synced in local DB (MariaDB/MySQL only)
+    if (this.canQueryMoodleCrossDb()) {
+      try {
+        const lowerUsername = trimmed.toLowerCase();
+        const moodleUsers = (await this.db.$queryRaw`
+          SELECT id, username, firstname, lastname, email, password, auth
+            FROM moodle.mdl_user
+           WHERE username = ${lowerUsername} AND deleted = 0
+           LIMIT 1
+        `) as Array<{
+          id: bigint | number;
+          username: string;
+          firstname: string;
+          lastname: string;
+          email: string;
+          password?: string;
+        }>;
 
-      if (moodleUsers && moodleUsers.length > 0) {
-        const mu = moodleUsers[0];
-        const moodleId = Number(mu.id);
-        const fullName =
-          `${mu.firstname || ""} ${mu.lastname || ""}`.trim() || mu.username;
+        if (moodleUsers && moodleUsers.length > 0) {
+          const mu = moodleUsers[0];
+          const moodleId = Number(mu.id);
+          const fullName =
+            `${mu.firstname || ""} ${mu.lastname || ""}`.trim() || mu.username;
 
-        const role = await this.resolveMoodleUserRole(moodleId, mu.username);
+          const role = await this.resolveMoodleUserRole(moodleId, mu.username);
 
-        const syncedUser = await this.db.user.upsert({
-          where: { username: mu.username },
-          create: {
-            username: mu.username,
-            fullName,
-            role,
-            passwordHash: mu.password || "",
-            moodleUserId: moodleId,
-            isActive: true,
-          },
-          update: {
-            fullName,
-            role,
-            ...(mu.password ? { passwordHash: mu.password } : {}),
-            moodleUserId: moodleId,
-            isActive: true,
-          },
-        });
+          const syncedUser = await this.db.user.upsert({
+            where: { username: mu.username },
+            create: {
+              username: mu.username,
+              fullName,
+              role,
+              passwordHash: mu.password || "",
+              moodleUserId: moodleId,
+              isActive: true,
+            },
+            update: {
+              fullName,
+              role,
+              ...(mu.password ? { passwordHash: mu.password } : {}),
+              moodleUserId: moodleId,
+              isActive: true,
+            },
+          });
 
-        return new UserSessionEntity({
-          id: syncedUser.id,
-          username: syncedUser.username,
-          fullName: syncedUser.fullName,
-          role: syncedUser.role as UserRole,
-          className: syncedUser.className,
-          roomCode: syncedUser.roomCode,
-          isActive: syncedUser.isActive,
-          createdAt: syncedUser.createdAt,
-          updatedAt: syncedUser.updatedAt,
-        });
+          return new UserSessionEntity({
+            id: syncedUser.id,
+            username: syncedUser.username,
+            fullName: syncedUser.fullName,
+            role: syncedUser.role as UserRole,
+            className: syncedUser.className,
+            roomCode: syncedUser.roomCode,
+            isActive: syncedUser.isActive,
+            createdAt: syncedUser.createdAt,
+            updatedAt: syncedUser.updatedAt,
+          });
+        }
+      } catch {
+        // Ignore if moodle database is not directly queryable
       }
-    } catch {
-      // Ignore if moodle database is not directly queryable
     }
 
     return null;
@@ -665,40 +687,42 @@ export class AuthRepository implements AuthRepositoryInterface {
             data?.errorcode === "usernotallowed" ||
             data?.errorcode === "nowsaccess"
           ) {
-            try {
-              const moodleUsers = (await this.db.$queryRaw`
-                SELECT id, username, firstname, lastname
-                  FROM moodle.mdl_user
-                 WHERE username = ${username} AND deleted = 0
-                 LIMIT 1
-              `) as Array<{
-                id: bigint | number;
-                username: string;
-                firstname: string;
-                lastname: string;
-              }>;
+            if (this.canQueryMoodleCrossDb()) {
+              try {
+                const moodleUsers = (await this.db.$queryRaw`
+                  SELECT id, username, firstname, lastname
+                    FROM moodle.mdl_user
+                   WHERE username = ${username} AND deleted = 0
+                   LIMIT 1
+                `) as Array<{
+                  id: bigint | number;
+                  username: string;
+                  firstname: string;
+                  lastname: string;
+                }>;
 
-              if (moodleUsers && moodleUsers.length > 0) {
-                const mu = moodleUsers[0];
-                const moodleId = Number(mu.id);
-                const fullName =
-                  `${mu.firstname || ""} ${mu.lastname || ""}`.trim() ||
-                  mu.username;
+                if (moodleUsers && moodleUsers.length > 0) {
+                  const mu = moodleUsers[0];
+                  const moodleId = Number(mu.id);
+                  const fullName =
+                    `${mu.firstname || ""} ${mu.lastname || ""}`.trim() ||
+                    mu.username;
 
-                const resolvedRole = await this.resolveMoodleUserRole(
-                  moodleId,
-                  mu.username,
-                );
+                  const resolvedRole = await this.resolveMoodleUserRole(
+                    moodleId,
+                    mu.username,
+                  );
 
-                return {
-                  moodleUserId: moodleId,
-                  username: mu.username,
-                  fullName,
-                  role: resolvedRole,
-                };
+                  return {
+                    moodleUserId: moodleId,
+                    username: mu.username,
+                    fullName,
+                    role: resolvedRole,
+                  };
+                }
+              } catch {
+                // Database query fallback error
               }
-            } catch {
-              // Database query fallback error
             }
 
             const localUser = await this.db.user
@@ -822,29 +846,31 @@ export class AuthRepository implements AuthRepositoryInterface {
     let duration = 60;
     let activeToken = "CBT123";
 
-    try {
-      const moodleCbt = (await this.db.$queryRaw`
-        SELECT id, name, timelimit, active_token
-          FROM moodle.mdl_cbt
-         WHERE id = ${moodleCbtId}
-         LIMIT 1
-      `) as Array<{
-        id: bigint | number;
-        name: string;
-        timelimit: number;
-        active_token: string | null;
-      }>;
+    if (this.canQueryMoodleCrossDb()) {
+      try {
+        const moodleCbt = (await this.db.$queryRaw`
+          SELECT id, name, timelimit, active_token
+            FROM moodle.mdl_cbt
+           WHERE id = ${moodleCbtId}
+           LIMIT 1
+        `) as Array<{
+          id: bigint | number;
+          name: string;
+          timelimit: number;
+          active_token: string | null;
+        }>;
 
-      if (moodleCbt && moodleCbt.length > 0) {
-        const c = moodleCbt[0];
-        if (c.name) title = c.name;
-        if (c.timelimit && Number(c.timelimit) > 0) {
-          duration = Math.floor(Number(c.timelimit) / 60) || 60;
+        if (moodleCbt && moodleCbt.length > 0) {
+          const c = moodleCbt[0];
+          if (c.name) title = c.name;
+          if (c.timelimit && Number(c.timelimit) > 0) {
+            duration = Math.floor(Number(c.timelimit) / 60) || 60;
+          }
+          if (c.active_token) activeToken = c.active_token;
         }
-        if (c.active_token) activeToken = c.active_token;
+      } catch {
+        // Fallback defaults
       }
-    } catch {
-      // Fallback defaults
     }
 
     const created = await this.db.exam.create({

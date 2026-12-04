@@ -41,6 +41,10 @@ export class SyncService {
   }
 
   public async syncAllBidirectional(): Promise<Result<SyncResult, AppError>> {
+    if (this.worker) {
+      const workerResult = await this.worker.runOnce();
+      return Result.ok(workerResult);
+    }
     await this.syncRepository?.pushPendingLocalToMoodle?.();
     return await this.pullMasterData({ entity: "all" });
   }
@@ -79,6 +83,17 @@ export class SyncService {
       isSyncing: false,
       intervalMs: 60_000,
       lastSyncedAt: null,
+      lastOutboundSyncedAt: null,
+      moodleOnline: true,
+      consecutiveFailures: 0,
+      pendingOutbound: {
+        subjects: 0,
+        classes: 0,
+        users: 0,
+        exams: 0,
+        questions: 0,
+        submittedAttempts: 0,
+      },
       lastResult: null,
       lastError: null,
     };

@@ -22,6 +22,7 @@ export class SubmitAttemptUseCase
   constructor(
     private readonly attemptRepo: AttemptRepositoryInterface,
     private readonly examRepo: ExamRepositoryInterface,
+    private readonly triggerMoodleAttemptSync?: () => Promise<unknown>,
   ) {}
 
   public async execute(
@@ -134,6 +135,11 @@ export class SubmitAttemptUseCase
       finalScore,
       finishedAt,
     );
+
+    if (this.triggerMoodleAttemptSync) {
+      // Non-blocking best-effort push when Moodle is online; stays syncedToMoodle=false if Moodle is offline
+      void this.triggerMoodleAttemptSync().catch(() => {});
+    }
 
     return Result.ok({
       attemptId: input.attemptId,

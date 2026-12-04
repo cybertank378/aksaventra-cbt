@@ -7,6 +7,7 @@ import type { QuestionItemDTO } from "@/modules/exams/domain/dto/ExamSnapshotDTO
 import { shouldIgnoreExamShortcut } from "@/security/quizFocusGuard";
 import Button from "@/shared-ui/component/Button";
 import Card from "@/shared-ui/component/Card";
+import ExamWatermarkOverlay from "../atoms/ExamWatermarkOverlay";
 import FontSizeToggle, { type ExamFontSize } from "../atoms/FontSizeToggle";
 import QuestionStemRenderer from "../molecules/QuestionStemRenderer";
 
@@ -16,6 +17,11 @@ export interface QuestionCanvasProps {
   totalQuestions: number;
   currentAnswer?: unknown;
   isFlagged?: boolean;
+  watermarkIdentity?: {
+    studentName: string;
+    studentUsername?: string;
+    attemptId: string;
+  };
   onAnswerChange: (questionId: number, answer: unknown) => void;
   onToggleFlag: (questionId: number) => void;
   onPrevQuestion: () => void;
@@ -30,6 +36,7 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
   totalQuestions,
   currentAnswer,
   isFlagged = false,
+  watermarkIdentity,
   onAnswerChange,
   onToggleFlag,
   onPrevQuestion,
@@ -117,15 +124,32 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
         </div>
       </div>
 
-      {/* 2. Main Question Body (Stem, KaTeX, & Diagrams) */}
-      <div className="flex-1 p-6 sm:p-8 flex flex-col gap-6">
+      {/* 2. Main Question Body (Stem, KaTeX, Diagrams, & Dynamic Anti-Screenshot Watermark) */}
+      <div
+        className="relative flex-1 p-6 sm:p-8 flex flex-col gap-6 overflow-hidden select-none"
+        style={{
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+          userSelect: "none",
+        }}
+      >
+        {watermarkIdentity && (
+          <ExamWatermarkOverlay
+            studentName={watermarkIdentity.studentName}
+            studentUsername={watermarkIdentity.studentUsername}
+            attemptId={watermarkIdentity.attemptId}
+          />
+        )}
+
         {question.imageUrl && (
-          <div className="flex justify-center p-3 rounded-2xl bg-slate-50 border border-slate-200">
+          <div className="relative z-20 flex justify-center p-3 rounded-2xl bg-slate-50 border border-slate-200">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={question.imageUrl}
               alt={`Diagram pertanyaan nomor ${currentIndex + 1}`}
-              className="max-h-80 max-w-full rounded-xl object-contain border border-slate-200 bg-white p-1 shadow-2xs"
+              draggable={false}
+              style={{ WebkitTouchCallout: "none", userSelect: "none" }}
+              className="max-h-80 max-w-full rounded-xl object-contain border border-slate-200 bg-white p-1 shadow-2xs pointer-events-none select-none"
               loading="lazy"
             />
           </div>
@@ -134,6 +158,7 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
         <QuestionStemRenderer
           htmlContent={question.stemHtml}
           fontSize={fontSize}
+          className="relative z-20"
         />
 
         {/* 3. Options Rendering */}
@@ -141,7 +166,7 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
           <div
             role="radiogroup"
             aria-label={`Pilihan jawaban nomor ${currentIndex + 1}`}
-            className="flex flex-col gap-3 pt-2"
+            className="relative z-20 flex flex-col gap-3 pt-2"
           >
             {question.options.map((opt) => {
               const isSelected = currentAnswer === opt.key;
@@ -189,7 +214,7 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
           </div>
         ) : (
           /* Essay / Shortanswer Text Input */
-          <div className="flex flex-col gap-2 pt-2">
+          <div className="relative z-20 flex flex-col gap-2 pt-2">
             <label
               htmlFor={`essay-input-${question.questionId}`}
               className="text-xs font-bold text-slate-600 uppercase tracking-wider"
@@ -204,7 +229,8 @@ export const QuestionCanvas: FC<QuestionCanvasProps> = ({
                 onAnswerChange(question.questionId, e.target.value)
               }
               placeholder="Ketik jawaban Anda di sini..."
-              className="w-full rounded-2xl border border-slate-300 p-4 text-slate-800 placeholder-slate-400 outline-none focus:border-[#0097a7] focus:ring-4 focus:ring-[#0097a7]/20"
+              className="w-full rounded-2xl border border-slate-300 bg-white p-4 text-slate-800 placeholder-slate-400 outline-none select-text focus:border-[#0097a7] focus:ring-4 focus:ring-[#0097a7]/20"
+              style={{ WebkitUserSelect: "text", userSelect: "text" }}
             />
           </div>
         )}

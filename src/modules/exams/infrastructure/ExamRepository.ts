@@ -30,7 +30,9 @@ export class ExamRepository implements ExamRepositoryInterface {
     createdAt: Date;
     updatedAt: Date;
   }): ExamEntity {
-    const rawQuestions = (exam.questionsJson as QuestionItemDTO[]) || [];
+    const rawQuestions = Array.isArray(exam.questionsJson)
+      ? (exam.questionsJson as QuestionItemDTO[])
+      : [];
     const questions = rawQuestions.map(
       (q) =>
         new QuestionItemEntity({

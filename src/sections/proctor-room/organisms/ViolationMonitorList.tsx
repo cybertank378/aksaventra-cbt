@@ -26,7 +26,7 @@ const VIOLATION_EVENT_LABELS: Record<string, string> = {
   DEVTOOLS_OPEN: "Shortcut DevTools / Salin-Tempel",
   DEVTOOLS_SHORTCUT: "Shortcut DevTools / Salin-Tempel",
   AI_USAGE_DETECTED: "Indikasi Penggunaan AI",
-  UNSUPPORTED_BROWSER: "Browser Selain Google Chrome",
+  UNSUPPORTED_BROWSER: "Browser Tidak Diizinkan (Non-Chrome/Safari)",
 };
 
 const CHEATING_EVENT_TYPES = new Set([

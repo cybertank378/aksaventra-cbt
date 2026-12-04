@@ -85,7 +85,7 @@ export class AttemptController extends BaseController {
         );
       }
 
-      // Enforce Chrome-only browser policy server-side (defense-in-depth)
+      // Enforce device-aware browser policy server-side (Android/Desktop: Chrome only; Apple: Safari or Chrome)
       const browserCheck = checkServerRequestBrowser(req.headers);
       if (!browserCheck.allowed) {
         return NextResponse.json(
@@ -95,6 +95,9 @@ export class AttemptController extends BaseController {
               code: "UNSUPPORTED_BROWSER",
               message: browserCheck.reason,
               details: {
+                devicePlatform: browserCheck.devicePlatform,
+                deviceLabel: browserCheck.deviceLabel,
+                allowedBrowsersLabel: browserCheck.allowedBrowsersLabel,
                 browserName: browserCheck.browserName,
                 isBuiltInOrWebView: browserCheck.isBuiltInOrWebView,
                 isAutomation: browserCheck.isAutomation,

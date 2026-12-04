@@ -52,10 +52,14 @@ function parseConnectionOptions(rawUrl: string) {
 }
 
 export function createPrismaClient(): PrismaClient {
-  if (
-    env.DATABASE_PROVIDER === "mariadb" ||
-    env.DATABASE_PROVIDER === "mysql"
-  ) {
+  const lowerUrl = env.DATABASE_URL.trim().toLowerCase();
+  const useMariaDb =
+    (env.DATABASE_PROVIDER === "mariadb" ||
+      env.DATABASE_PROVIDER === "mysql") &&
+    !lowerUrl.startsWith("postgres:") &&
+    !lowerUrl.startsWith("postgresql:");
+
+  if (useMariaDb) {
     const pool = mariadb.createPool(parseConnectionOptions(env.DATABASE_URL));
     const adapter = new PrismaMariaDb(pool);
     return new PrismaClient({ adapter });
