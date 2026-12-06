@@ -1,7 +1,8 @@
-import type { NextRequest, NextResponse } from "next/server";
+import { type NextRequest, NextResponse } from "next/server";
 import { BaseController } from "@/core/base/BaseController";
 import { Result } from "@/core/domain/Result";
 import { handleZodError } from "@/core/errors/handleZodError";
+import { getAssignedSubjectNamesForTeacher } from "@/modules/subjects/infrastructure/teacherSubjectScope";
 import { requireRequestRole } from "@/security/serverAuth";
 import type { QuestionsService } from "../application/service/QuestionsService";
 import {
@@ -20,7 +21,7 @@ export class QuestionsController extends BaseController {
 
   public async getQuestions(request: NextRequest): Promise<NextResponse> {
     try {
-      const { errorResponse } = await requireRequestRole(
+      const { session, errorResponse } = await requireRequestRole(
         request,
         QUESTION_MANAGER_ROLES,
       );
@@ -45,6 +46,20 @@ export class QuestionsController extends BaseController {
       }
 
       const result = await this.questionsService.getQuestions(parseResult.data);
+      if (result.isSuccess && session?.role === "TEACHER") {
+        const teacherAssignedSubjects = await getAssignedSubjectNamesForTeacher(
+          session.userId,
+        );
+        if (teacherAssignedSubjects) {
+          const filtered = result.value.filter((q) =>
+            teacherAssignedSubjects.has(q.subject.trim().toLowerCase()),
+          );
+          return NextResponse.json(
+            { success: true, data: filtered },
+            { status: 200 },
+          );
+        }
+      }
       return this.handleResult(result, 200);
     } catch (err) {
       return this.handleUnexpectedError(err);

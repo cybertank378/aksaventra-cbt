@@ -167,6 +167,11 @@ export class ProctorController extends BaseController {
     examId: string,
   ): Promise<NextResponse> {
     try {
+      const scope = await this.resolveProctorRoomScope(req);
+      if (scope.errorResponse) {
+        return scope.errorResponse;
+      }
+
       const body = await req.json().catch(() => ({}));
       const parsed = rotateRoomTokenSchema.safeParse(body);
 

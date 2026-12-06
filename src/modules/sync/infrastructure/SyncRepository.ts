@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { normalizeClassGroupName } from "@/libs/classGroupingUtils";
 import { cleanHtmlForEditor } from "@/libs/htmlEditorUtils";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
@@ -121,6 +122,10 @@ function stripPlainHtml(value?: string | null): string {
 
 export class SyncRepository implements SyncRepositoryInterface {
   private lastExamSyncErrors: string[] = [];
+  private moodleCohortIdToClassGroup = new Map<
+    number,
+    { id: string; name: string }
+  >();
 
   constructor(
     private readonly db: PrismaClient = defaultPrisma,
@@ -628,7 +633,9 @@ export class SyncRepository implements SyncRepositoryInterface {
         }
       }
 
+      let savedSubjectId = existing?.id ?? null;
       if (existing) {
+        savedSubjectId = existing.id;
         const nextShortName = shortName || existing.shortName;
         const nextCourseIdNumber =
           c.course_id_number !== undefined
@@ -719,6 +726,7 @@ export class SyncRepository implements SyncRepositoryInterface {
               : {}),
           },
         });
+        savedSubjectId = created?.id ?? null;
         if (hasBulkSubjectLookup && created?.id) {
           const createdRecord: CachedSubject = {
             id: created.id,
@@ -732,58 +740,271 @@ export class SyncRepository implements SyncRepositoryInterface {
           existingByName.set(resolvedName.toLowerCase(), createdRecord);
         }
       }
+      if (
+        savedSubjectId &&
+        Array.isArray(c.teacher_user_ids) &&
+        typeof this.db.subjectTeacher?.findMany === "function" &&
+        typeof this.db.user?.findMany === "function"
+      ) {
+        await this.syncCourseTeachers(savedSubjectId, c.teacher_user_ids);
+      }
       count++;
     }
     return count;
+  }
+
+  private async syncCourseTeachers(
+    subjectId: string,
+    teacherMoodleUserIds: number[],
+  ): Promise<void> {
+    try {
+      const cleanMoodleIds = Array.from(
+        new Set(
+          teacherMoodleUserIds
+            .map((id) => Math.trunc(Number(id)))
+            .filter((id) => id > 0),
+        ),
+      );
+      if (cleanMoodleIds.length === 0) {
+        return;
+      }
+
+      const teachers = await this.db.user.findMany({
+        where: {
+          moodleUserId: { in: cleanMoodleIds },
+          role: "TEACHER",
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      const targetUserIds = new Set(teachers.map((t) => t.id));
+      if (targetUserIds.size === 0) {
+        return;
+      }
+
+      const existingLinks = await this.db.subjectTeacher.findMany({
+        where: { subjectId },
+        select: { id: true, userId: true },
+      });
+      const existingUserIds = new Set(existingLinks.map((l) => l.userId));
+
+      const toAdd = Array.from(targetUserIds).filter(
+        (uid) => !existingUserIds.has(uid),
+      );
+      if (
+        toAdd.length > 0 &&
+        typeof this.db.subjectTeacher.createMany === "function"
+      ) {
+        await this.db.subjectTeacher
+          .createMany({
+            data: toAdd.map((userId) => ({ subjectId, userId })),
+            skipDuplicates: true,
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore if SubjectTeacher table is not yet migrated
+    }
   }
 
   public async upsertClasses(
     classes: NonNullable<MoodlePullPayload["classes"]>,
   ): Promise<number> {
     let count = 0;
+    const allNames = classes.map((c) => c.name?.trim() || "").filter(Boolean);
+
+    type GroupedCohort = {
+      primaryMoodleId: number;
+      mergedMoodleIds: number[];
+      name: string;
+      code: string | null;
+      description: string | null;
+    };
+    const groupedByKey = new Map<string, GroupedCohort>();
+
     for (const cls of classes) {
-      const name = cls.name?.trim();
-      if (!name) continue;
+      const rawName = cls.name?.trim();
+      if (!rawName) continue;
+      const canonicalName = normalizeClassGroupName(rawName, allNames);
+      const key = canonicalName.toLowerCase();
+      const isExact = rawName.toLowerCase() === key;
       const cleanDescription =
         typeof cls.description === "string"
           ? cls.description.replace(/<[^>]*>/g, "").trim() || null
           : null;
 
+      const constituentIds = Array.from(
+        new Set(
+          [cls.id, ...(cls.merged_cohort_ids ?? [])].filter(
+            (id) => Number.isInteger(id) && id > 0,
+          ),
+        ),
+      );
+
+      const existingGroup = groupedByKey.get(key);
+      if (!existingGroup) {
+        groupedByKey.set(key, {
+          primaryMoodleId: cls.id,
+          mergedMoodleIds: constituentIds,
+          name: canonicalName,
+          code: isExact ? cls.code || canonicalName : canonicalName,
+          description: isExact ? cleanDescription : `Kelas ${canonicalName}`,
+        });
+      } else {
+        for (const mid of constituentIds) {
+          if (!existingGroup.mergedMoodleIds.includes(mid)) {
+            existingGroup.mergedMoodleIds.push(mid);
+          }
+        }
+        if (isExact) {
+          existingGroup.primaryMoodleId = cls.id;
+          existingGroup.code = cls.code || canonicalName;
+          if (cleanDescription) {
+            existingGroup.description = cleanDescription;
+          }
+        }
+      }
+    }
+
+    for (const group of groupedByKey.values()) {
       const existing = await this.db.classGroup.findFirst({
         where: {
-          OR: [{ moodleId: cls.id }, { name }],
+          OR: [
+            { name: group.name },
+            { moodleId: { in: group.mergedMoodleIds } },
+          ],
         },
       });
 
+      let savedId: string;
       if (existing) {
-        await this.db.classGroup.update({
+        const updated = await this.db.classGroup.update({
           where: { id: existing.id },
           data: {
-            moodleId: cls.id,
-            name,
-            code: cls.code || existing.code,
-            description: cleanDescription ?? existing.description,
+            moodleId: group.primaryMoodleId,
+            name: group.name,
+            code: group.code || existing.code,
+            description: group.description ?? existing.description,
           },
         });
-        if (existing.name !== name) {
+        savedId = updated?.id ?? existing.id;
+        if (existing.name !== group.name) {
           await this.db.user.updateMany({
-            where: { classGroupId: existing.id },
-            data: { className: name },
+            where: { classGroupId: savedId },
+            data: { className: group.name },
           });
         }
       } else {
-        await this.db.classGroup.create({
+        const created = await this.db.classGroup.create({
           data: {
-            moodleId: cls.id,
-            name,
-            code: cls.code || null,
-            description: cleanDescription,
+            moodleId: group.primaryMoodleId,
+            name: group.name,
+            code: group.code,
+            description: group.description,
           },
+        });
+        savedId = created.id;
+      }
+
+      for (const mid of group.mergedMoodleIds) {
+        this.moodleCohortIdToClassGroup.set(mid, {
+          id: savedId,
+          name: group.name,
         });
       }
       count++;
     }
+
+    // Consolidate any legacy per-student ClassGroup rows (e.g. "7A_001", "7A_002" -> "7A")
+    await this.consolidateLegacyNumberedClassGroups();
+
     return count;
+  }
+
+  private async consolidateLegacyNumberedClassGroups(): Promise<void> {
+    if (
+      typeof this.db.classGroup?.findMany !== "function" ||
+      typeof this.db.classGroup?.deleteMany !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      const allGroups = await this.db.classGroup.findMany({
+        select: { id: true, name: true, moodleId: true },
+        orderBy: { name: "asc" },
+      });
+      if (allGroups.length <= 1) return;
+
+      const allNames = allGroups.map((g) => g.name);
+      const groupsByCanonical = new Map<
+        string,
+        Array<{ id: string; name: string; moodleId: number | null }>
+      >();
+
+      for (const g of allGroups) {
+        const canonical = normalizeClassGroupName(g.name, allNames);
+        const key = canonical.toLowerCase();
+        const list = groupsByCanonical.get(key) ?? [];
+        list.push(g);
+        groupsByCanonical.set(key, list);
+      }
+
+      for (const [key, list] of groupsByCanonical.entries()) {
+        if (list.length <= 1) {
+          const single = list[0];
+          const canonical = normalizeClassGroupName(single.name, allNames);
+          if (single.name !== canonical && canonical) {
+            await this.db.classGroup
+              .update({
+                where: { id: single.id },
+                data: { name: canonical, code: canonical },
+              })
+              .catch(() => undefined);
+            await this.db.user
+              .updateMany({
+                where: { classGroupId: single.id },
+                data: { className: canonical },
+              })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        const canonical = normalizeClassGroupName(list[0].name, allNames);
+        const exactRow =
+          list.find((g) => g.name.toLowerCase() === key) ?? list[0];
+        const redundantIds = list
+          .filter((g) => g.id !== exactRow.id)
+          .map((g) => g.id);
+
+        if (exactRow.name !== canonical) {
+          await this.db.classGroup
+            .update({
+              where: { id: exactRow.id },
+              data: { name: canonical, code: canonical },
+            })
+            .catch(() => undefined);
+        }
+
+        if (redundantIds.length > 0) {
+          await this.db.user
+            .updateMany({
+              where: { classGroupId: { in: redundantIds } },
+              data: { classGroupId: exactRow.id, className: canonical },
+            })
+            .catch(() => undefined);
+
+          await this.db.classGroup
+            .deleteMany({
+              where: { id: { in: redundantIds } },
+            })
+            .catch(() => undefined);
+        }
+      }
+    } catch {
+      // Non-fatal cleanup
+    }
   }
 
   public async upsertStudents(
@@ -791,6 +1012,10 @@ export class SyncRepository implements SyncRepositoryInterface {
   ): Promise<number> {
     let count = 0;
     const classCache = new Map<number, { id: string; name: string } | null>();
+    const classByNameCache = new Map<string, { id: string; name: string }>();
+    const allIncomingClassNames = students
+      .map((s) => s.class_name?.trim() || "")
+      .filter(Boolean);
 
     // Pre-fetch existing users in 1 query to avoid N+1 round-trips & skip unchanged updates
     type CachedUser = {
@@ -850,11 +1075,16 @@ export class SyncRepository implements SyncRepositoryInterface {
                   : "STUDENT";
 
       let classGroupId: string | null = null;
-      let className: string | null =
+      const rawClassName =
         incomingRole === "STUDENT" ? s.class_name?.trim() || null : null;
+      let className: string | null = rawClassName
+        ? normalizeClassGroupName(rawClassName, allIncomingClassNames)
+        : null;
 
       if (incomingRole === "STUDENT" && s.class_id && s.class_id > 0) {
-        let cls = classCache.get(s.class_id);
+        let cls =
+          this.moodleCohortIdToClassGroup.get(s.class_id) ??
+          classCache.get(s.class_id);
         if (cls === undefined) {
           const found = await this.db.classGroup.findUnique({
             where: { moodleId: s.class_id },
@@ -865,6 +1095,37 @@ export class SyncRepository implements SyncRepositoryInterface {
         if (cls) {
           classGroupId = cls.id;
           className = cls.name;
+        }
+      }
+
+      // Fallback: if student has a class_name (e.g. "7A_001" -> "7A") without cohort moodleId,
+      // link them to the single canonical ClassGroup so 1 ClassGroup holds many students.
+      if (incomingRole === "STUDENT" && !classGroupId && className) {
+        const key = className.toLowerCase();
+        let byName = classByNameCache.get(key);
+        if (!byName) {
+          let existingCg = await this.db.classGroup
+            .findFirst({ where: { name: className } })
+            .catch(() => null);
+          if (!existingCg && typeof this.db.classGroup.create === "function") {
+            existingCg = await this.db.classGroup
+              .create({
+                data: {
+                  name: className,
+                  code: className,
+                  description: `Kelas ${className}`,
+                },
+              })
+              .catch(() => null);
+          }
+          if (existingCg) {
+            byName = { id: existingCg.id, name: existingCg.name };
+            classByNameCache.set(key, byName);
+          }
+        }
+        if (byName) {
+          classGroupId = byName.id;
+          className = byName.name;
         }
       }
 
