@@ -122,5 +122,8 @@ export interface SyncRepositoryInterface {
   pullMoodleQuizzesFallback?(
     courseIds?: number[],
   ): Promise<NonNullable<MoodlePullPayload["exams"]>>;
+  pullCourseEnrollmentsFallback?(
+    courseIds: number[],
+  ): Promise<Record<number, number[]>>;
   getLastExamSyncErrors?(): string[];
 }

@@ -81,6 +81,7 @@ export class ExamEntity extends BaseEntity<string> {
       serverTimestamp: timestampSec,
       timeOpen: this.timeOpen.toISOString(),
       timeClose: this.timeClose.toISOString(),
+      totalQuestions: this.totalQuestions,
       questions: this.questions.map((q) => q.toDTO()),
       snapshotHash: this.snapshotHash,
     };

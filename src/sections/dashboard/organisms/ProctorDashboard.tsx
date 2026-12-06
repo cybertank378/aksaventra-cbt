@@ -31,7 +31,7 @@ export const ProctorDashboard: FC = () => {
       examTitle: e.title || e.courseName || `Ujian #${e.examId}`,
       roomCode: raw.roomCode || "-",
       roomName: raw.roomName || "Ruang Pengawas",
-      totalStudents: e.questions?.length || 0,
+      totalStudents: e.totalQuestions ?? e.questions?.length ?? 0,
       activeToken: e.activeToken || "-",
       startTime: raw.timeOpen
         ? new Date(raw.timeOpen).toLocaleTimeString("id-ID", {

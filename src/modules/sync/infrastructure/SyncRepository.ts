@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { cleanHtmlForEditor } from "@/libs/htmlEditorUtils";
 import { callMoodleApi as defaultCallMoodleApi } from "@/libs/moodleClient";
 import { prisma as defaultPrisma } from "@/libs/prisma";
+import { formatStoredRoomAndSeat } from "@/libs/roomSeatUtils";
 import type {
   AttemptPushSummary,
   MoodlePullPayload,
@@ -183,6 +184,115 @@ export class SyncRepository implements SyncRepositoryInterface {
       // Built-in mod_quiz_get_quizzes_by_courses may not be attached to mod_cbt_service
       return [];
     }
+  }
+
+  /**
+   * Fallback reader using Moodle's built-in core_enrol_get_enrolled_users Web Service
+   * when a remote Moodle server runs an older mod_cbt build without native enrolled_user_ids.
+   * Also ensures discovered student accounts exist locally before exam roster linking.
+   */
+  public async pullCourseEnrollmentsFallback(
+    courseIds: number[],
+  ): Promise<Record<number, number[]>> {
+    const validCourseIds = Array.from(
+      new Set(courseIds.filter((id) => Number.isInteger(id) && id > 1)),
+    );
+    if (validCourseIds.length === 0) {
+      return {};
+    }
+
+    const result: Record<number, number[]> = {};
+    const discoveredStudents = new Map<
+      number,
+      NonNullable<MoodlePullPayload["students"]>[number]
+    >();
+
+    for (const cid of validCourseIds) {
+      try {
+        const users = await this.callMoodle<
+          Array<{
+            id?: number;
+            username?: string;
+            fullname?: string;
+            firstname?: string;
+            lastname?: string;
+            email?: string;
+            roles?: Array<{ shortname?: string }>;
+            groups?: Array<{ id?: number; name?: string }>;
+          }>
+        >("core_enrol_get_enrolled_users", { courseid: cid });
+
+        if (!Array.isArray(users)) {
+          continue;
+        }
+
+        const studentIds: number[] = [];
+        for (const u of users) {
+          const uid = Math.trunc(Number(u.id ?? 0));
+          const uname = String(u.username ?? "")
+            .trim()
+            .toLowerCase();
+          if (uid <= 0 || !uname || uname === "guest" || uname === "admin") {
+            continue;
+          }
+
+          const isStaff =
+            Array.isArray(u.roles) &&
+            u.roles.some((r) => {
+              const short = String(r.shortname ?? "")
+                .trim()
+                .toLowerCase();
+              return (
+                short === "manager" ||
+                short === "coursecreator" ||
+                short === "editingteacher" ||
+                short === "teacher"
+              );
+            });
+          if (isStaff) {
+            continue;
+          }
+
+          studentIds.push(uid);
+
+          if (!discoveredStudents.has(uid)) {
+            const first = String(u.firstname ?? "").trim();
+            const last = String(u.lastname ?? "").trim();
+            const full =
+              String(u.fullname ?? "").trim() ||
+              `${first} ${last !== "-" ? last : ""}`.trim() ||
+              uname;
+            const groupName =
+              Array.isArray(u.groups) && u.groups[0]?.name
+                ? String(u.groups[0].name).trim()
+                : "";
+            discoveredStudents.set(uid, {
+              user_id: uid,
+              username: uname,
+              full_name: full,
+              email: u.email ? String(u.email).trim() : "",
+              role: "STUDENT",
+              class_name: groupName,
+            });
+          }
+        }
+
+        result[cid] = studentIds;
+      } catch {
+        // core_enrol_get_enrolled_users may not be attached to mod_cbt_service; skip silently
+        break;
+      }
+    }
+
+    if (discoveredStudents.size > 0) {
+      try {
+        await this.upsertStudents(Array.from(discoveredStudents.values()));
+      } catch {
+        // Non-fatal if student upsert fails
+      }
+    }
+
+    return result;
   }
 
   public async pullFromMoodle(action: string): Promise<MoodlePullPayload> {
@@ -1038,7 +1148,9 @@ export class SyncRepository implements SyncRepositoryInterface {
       );
       const builtQuestions = buildExamQuestions(e.question_ids);
 
-      const saveExamRecord = async (includeQuestions: boolean) => {
+      const saveExamRecord = async (
+        includeQuestions: boolean,
+      ): Promise<string> => {
         const existing = await this.db.exam.findUnique({
           where: { moodleCbtId },
         });
@@ -1068,54 +1180,254 @@ export class SyncRepository implements SyncRepositoryInterface {
                 : {}),
             },
           });
-        } else {
-          await this.db.exam.create({
-            data: {
-              moodleCbtId,
-              title: safeTitle,
-              courseName: resolvedCourseName,
-              durationSeconds: durationSec > 0 ? durationSec : 5400,
-              maxStrikes,
-              sebRequired: false,
-              activeToken: safeToken,
-              tokenExpiresAt: tokenExpiry,
-              questionsJson: (includeQuestions && builtQuestions
-                ? builtQuestions.items
-                : []) as unknown as Prisma.InputJsonValue,
-              answerKeysJson: (includeQuestions && builtQuestions
-                ? builtQuestions.answerKeys
-                : {}) as unknown as Prisma.InputJsonValue,
-              timeOpen,
-              timeClose,
-            },
-          });
+          return existing.id;
         }
+
+        const created = await this.db.exam.create({
+          data: {
+            moodleCbtId,
+            title: safeTitle,
+            courseName: resolvedCourseName,
+            durationSeconds: durationSec > 0 ? durationSec : 5400,
+            maxStrikes,
+            sebRequired: false,
+            activeToken: safeToken,
+            tokenExpiresAt: tokenExpiry,
+            questionsJson: (includeQuestions && builtQuestions
+              ? builtQuestions.items
+              : []) as unknown as Prisma.InputJsonValue,
+            answerKeysJson: (includeQuestions && builtQuestions
+              ? builtQuestions.answerKeys
+              : {}) as unknown as Prisma.InputJsonValue,
+            timeOpen,
+            timeClose,
+          },
+        });
+        return created.id;
       };
 
+      let savedExamId: string | null = null;
       try {
-        await saveExamRecord(true);
+        savedExamId = await saveExamRecord(true);
         count++;
       } catch (primaryErr) {
         // Retry without oversized inline questionsJson (e.g. MariaDB max_allowed_packet on base64 images)
         // so one heavy quiz never aborts syncing all remaining exams.
         if (builtQuestions) {
           try {
-            await saveExamRecord(false);
+            savedExamId = await saveExamRecord(false);
             count++;
-            continue;
           } catch (retryErr) {
             this.lastExamSyncErrors.push(
               `Exam #${moodleCbtId} (${safeTitle}): ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
             );
             continue;
           }
+        } else {
+          this.lastExamSyncErrors.push(
+            `Exam #${moodleCbtId} (${safeTitle}): ${primaryErr instanceof Error ? primaryErr.message : String(primaryErr)}`,
+          );
+          continue;
         }
-        this.lastExamSyncErrors.push(
-          `Exam #${moodleCbtId} (${safeTitle}): ${primaryErr instanceof Error ? primaryErr.message : String(primaryErr)}`,
+      }
+
+      if (
+        savedExamId &&
+        (Array.isArray(e.enrolled_user_ids) || Array.isArray(e.roster))
+      ) {
+        await this.syncExamCourseEnrollments(
+          savedExamId,
+          e.enrolled_user_ids,
+          e.roster,
         );
       }
     }
     return count;
+  }
+
+  /**
+   * Synchronizes Moodle course-enrolled students and explicit CBT roster entries
+   * into the local Attempt table (deviceHash='unbound') so enrolled students
+   * immediately appear in Exam Participants, Room/Seat layout, and Proctor Monitor.
+   */
+  private async syncExamCourseEnrollments(
+    examId: string,
+    enrolledMoodleUserIds?: number[],
+    roster?: Array<{
+      user_id: number;
+      room_code?: string;
+      seat_number?: string;
+    }>,
+  ): Promise<void> {
+    if (
+      typeof this.db.attempt?.findMany !== "function" ||
+      typeof this.db.user?.findMany !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      const rosterSeatByMoodleUser = new Map<
+        number,
+        { roomCode: string; seatNumber: string }
+      >();
+      const targetMoodleIds = new Set<number>();
+
+      if (Array.isArray(enrolledMoodleUserIds)) {
+        for (const rawId of enrolledMoodleUserIds) {
+          const mid = Math.trunc(Number(rawId));
+          if (mid > 0) {
+            targetMoodleIds.add(mid);
+          }
+        }
+      }
+
+      if (Array.isArray(roster)) {
+        for (const r of roster) {
+          const mid = Math.trunc(Number(r.user_id));
+          if (mid > 0) {
+            targetMoodleIds.add(mid);
+            if (r.seat_number?.trim()) {
+              rosterSeatByMoodleUser.set(mid, {
+                roomCode: r.room_code?.trim() || "LAB-01",
+                seatNumber: r.seat_number.trim(),
+              });
+            }
+          }
+        }
+      }
+
+      const moodleStudents = await this.db.user.findMany({
+        where: {
+          role: "STUDENT",
+          isActive: true,
+          moodleUserId: { not: null },
+        },
+        select: {
+          id: true,
+          moodleUserId: true,
+          roomCode: true,
+        },
+      });
+
+      const allMoodleStudentUuidSet = new Set<string>();
+      const targetStudentByUuid = new Map<
+        string,
+        { id: string; moodleUserId: number; roomCode: string | null }
+      >();
+
+      for (const stu of moodleStudents) {
+        if (stu.moodleUserId === null) continue;
+        allMoodleStudentUuidSet.add(stu.id);
+        if (targetMoodleIds.has(stu.moodleUserId)) {
+          targetStudentByUuid.set(stu.id, {
+            id: stu.id,
+            moodleUserId: stu.moodleUserId,
+            roomCode: stu.roomCode,
+          });
+        }
+      }
+
+      const existingAttempts = await this.db.attempt.findMany({
+        where: { examId },
+        select: {
+          id: true,
+          userId: true,
+          deviceHash: true,
+          syncVersion: true,
+          status: true,
+          finishedAt: true,
+        },
+      });
+
+      const existingUserIds = new Set(existingAttempts.map((a) => a.userId));
+      const toCreate = Array.from(targetStudentByUuid.values()).filter(
+        (stu) => !existingUserIds.has(stu.id),
+      );
+
+      if (toCreate.length > 0) {
+        const rows = toCreate.map((stu) => ({
+          examId,
+          userId: stu.id,
+          status: "IN_PROGRESS" as const,
+          deviceHash: "unbound",
+          ipAddress: "0.0.0.0",
+          questionOrder: [] as unknown as Prisma.InputJsonValue,
+          answersJson: {} as unknown as Prisma.InputJsonValue,
+        }));
+
+        if (typeof this.db.attempt.createMany === "function") {
+          try {
+            await this.db.attempt.createMany({
+              data: rows,
+              skipDuplicates: true,
+            });
+          } catch {
+            for (const row of rows) {
+              await this.db.attempt
+                .create({ data: row })
+                .catch(() => undefined);
+            }
+          }
+        } else {
+          for (const row of rows) {
+            await this.db.attempt.create({ data: row }).catch(() => undefined);
+          }
+        }
+      }
+
+      // Apply explicit Moodle cbt_roster room & seat numbers when provided
+      if (
+        rosterSeatByMoodleUser.size > 0 &&
+        typeof this.db.user.update === "function"
+      ) {
+        for (const stu of targetStudentByUuid.values()) {
+          const explicitSeat = rosterSeatByMoodleUser.get(stu.moodleUserId);
+          if (explicitSeat) {
+            const formatted = formatStoredRoomAndSeat(
+              explicitSeat.roomCode,
+              explicitSeat.seatNumber,
+            );
+            if (stu.roomCode !== formatted) {
+              await this.db.user
+                .update({
+                  where: { id: stu.id },
+                  data: { roomCode: formatted },
+                })
+                .catch(() => undefined);
+            }
+          }
+        }
+      }
+
+      // Remove untouched 'unbound' placeholders for Moodle students who were unenrolled from the course
+      if (
+        Array.isArray(enrolledMoodleUserIds) &&
+        typeof this.db.attempt.deleteMany === "function"
+      ) {
+        const staleAttemptIds = existingAttempts
+          .filter(
+            (att) =>
+              att.deviceHash === "unbound" &&
+              att.syncVersion === 0 &&
+              att.status === "IN_PROGRESS" &&
+              att.finishedAt === null &&
+              allMoodleStudentUuidSet.has(att.userId) &&
+              !targetStudentByUuid.has(att.userId),
+          )
+          .map((att) => att.id);
+
+        if (staleAttemptIds.length > 0) {
+          await this.db.attempt
+            .deleteMany({
+              where: { id: { in: staleAttemptIds } },
+            })
+            .catch(() => undefined);
+        }
+      }
+    } catch {
+      // Never block exam sync if roster linking encounters a transient error
+    }
   }
 
   public async upsertQuestions(

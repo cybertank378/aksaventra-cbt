@@ -28,8 +28,8 @@ export class StartAttemptUseCase
       input.userId,
     );
 
-    // If student already has an attempt
-    if (existing) {
+    // If student already has an attempt (distinguish pre-enrolled 'unbound' roster entry vs active session)
+    if (existing && existing.deviceHash !== "unbound") {
       if (existing.isSubmitted()) {
         return Result.fail(
           DomainError.conflict("Exam attempt has already been submitted"),
@@ -61,7 +61,7 @@ export class StartAttemptUseCase
       });
     }
 
-    // New attempt creation
+    // New attempt creation or activation of a pre-enrolled ('unbound') roster placeholder
     const exam = await this.examRepo.findById(input.examId);
     if (!exam) {
       return Result.fail(DomainError.notFound("Exam", input.examId));
@@ -84,12 +84,12 @@ export class StartAttemptUseCase
       exam.questions.length > 0 ? exam.questions.map((q) => q.questionId) : [];
 
     const newAttempt = new AttemptSessionEntity({
-      id: crypto.randomUUID(),
+      id: existing?.id ?? crypto.randomUUID(),
       examId: exam.id,
       userId: input.userId,
       status: "IN_PROGRESS",
       startedAt: now,
-      extraTimeSeconds: 0,
+      extraTimeSeconds: existing?.extraTimeSeconds ?? 0,
       strikeCount: 0,
       maxStrikes: exam.maxStrikes,
       deviceHash: input.deviceHash,

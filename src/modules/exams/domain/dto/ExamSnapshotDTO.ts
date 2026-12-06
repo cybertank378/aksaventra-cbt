@@ -28,6 +28,7 @@ export interface ExamSnapshotDTO {
   activeToken?: string | null;
   timeOpen?: string;
   timeClose?: string;
+  totalQuestions?: number;
   questions: QuestionItemDTO[];
   snapshotHash?: string | null;
 }

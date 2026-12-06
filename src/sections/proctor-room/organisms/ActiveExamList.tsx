@@ -114,7 +114,7 @@ export const ActiveExamList: FC = () => {
                   </div>
                   <div className="flex items-center gap-1">
                     <Users className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{item.questions?.length || 0} Soal</span>
+                    <span>{item.totalQuestions ?? item.questions?.length ?? 0} Soal</span>
                   </div>
                 </div>
               </div>

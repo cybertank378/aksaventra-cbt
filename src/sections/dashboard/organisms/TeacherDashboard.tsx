@@ -26,7 +26,7 @@ export const TeacherDashboard: FC = () => {
     id: String(e.examId || e.moodleCbtId),
     title: e.title || e.courseName || `Ujian #${e.examId}`,
     courseName: e.courseName || "Umum",
-    questionCount: e.questions?.length || 0,
+    questionCount: e.totalQuestions ?? e.questions?.length ?? 0,
     durationMinutes: Math.round((e.durationSeconds || 5400) / 60),
   }));
 

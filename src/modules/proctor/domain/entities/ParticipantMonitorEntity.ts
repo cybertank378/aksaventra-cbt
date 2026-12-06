@@ -81,7 +81,11 @@ export class ParticipantMonitorEntity extends BaseEntity<string> {
   }
 
   public isOnline(now = new Date()): boolean {
-    if (this.status === "SUBMITTED" || this.status === "ABANDONED") {
+    if (
+      this.status === "SUBMITTED" ||
+      this.status === "ABANDONED" ||
+      this.deviceHash === "unbound"
+    ) {
       return false;
     }
     const diffMs = now.getTime() - this.lastHeartbeatAt.getTime();
@@ -93,6 +97,9 @@ export class ParticipantMonitorEntity extends BaseEntity<string> {
       return 0;
     }
     const totalAllowedSeconds = this.durationSeconds + this.extraTimeSeconds;
+    if (this.deviceHash === "unbound") {
+      return totalAllowedSeconds;
+    }
     const elapsedSeconds = Math.floor(
       (now.getTime() - this.startedAt.getTime()) / 1000,
     );

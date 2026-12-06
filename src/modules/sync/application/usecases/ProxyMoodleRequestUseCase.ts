@@ -1,6 +1,7 @@
 import { Result } from "@/core/base/Result";
 import type { AppError } from "@/core/errors/AppError";
 import { DomainError } from "@/core/errors/DomainError";
+import { resolveMoodleWsEndpoint } from "@/libs/moodleClient";
 
 const ALLOWED_WSFUNCTION_PATTERN = /^mod_cbt_[a-z0-9_]+$/;
 const RESERVED_QUERY_PARAMS = new Set([
@@ -36,13 +37,10 @@ export class ProxyMoodleRequestUseCase {
       );
     }
 
-    const moodleBaseUrl = process.env.MOODLE_WS_ENDPOINT
-      ? process.env.MOODLE_WS_ENDPOINT.replace(
-          /\/webservice\/rest\/server\.php$/,
-          "",
-        )
-      : process.env.NEXT_PUBLIC_MOODLE_URL || "http://127.0.0.1:8080";
-    const moodleToken = process.env.MOODLE_WS_TOKEN?.trim();
+    const moodleToken = process.env.MOODLE_WS_TOKEN?.trim().replace(
+      /^['"]|['"]$/g,
+      "",
+    );
 
     if (!moodleToken) {
       return Result.fail(
@@ -54,7 +52,7 @@ export class ProxyMoodleRequestUseCase {
       );
     }
 
-    const targetUrl = new URL(`${moodleBaseUrl}/webservice/rest/server.php`);
+    const targetUrl = new URL(resolveMoodleWsEndpoint());
     targetUrl.searchParams.set("wstoken", moodleToken);
     targetUrl.searchParams.set("wsfunction", functionName);
     targetUrl.searchParams.set("moodlewsrestformat", "json");

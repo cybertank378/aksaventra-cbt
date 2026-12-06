@@ -82,7 +82,7 @@ export const ExamsManagementSection: FC<ExamsManagementSectionProps> = ({
             durationMinutes: durationMins,
             maxStrikes: e.maxStrikes || 3,
             activeToken: e.activeToken,
-            totalQuestions: e.questions?.length || 0,
+            totalQuestions: e.totalQuestions ?? e.questions?.length ?? 0,
             timeOpen: raw.timeOpen,
             timeClose: raw.timeClose,
             startDate: raw.timeOpen
