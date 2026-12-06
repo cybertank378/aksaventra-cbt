@@ -13,6 +13,7 @@ import {
   updateCategorySchema,
   updateSubjectSchema,
 } from "./subjects.validator";
+import { getAssignedSubjectNamesForTeacher } from "./teacherSubjectScope";
 
 const SUBJECT_MANAGER_ROLES = ["ADMIN", "TEACHER"] as const;
 
@@ -27,21 +28,35 @@ export class SubjectsController extends BaseController {
       // Students only see courses whose parent Category, Subcategory, and Course are all visible.
       // Admin & Teacher always see both hidden and visible courses.
       const onlyStudentVisible = session?.role === "STUDENT";
+      const teacherAssignedSubjects =
+        session?.role === "TEACHER"
+          ? await getAssignedSubjectNamesForTeacher(session.userId)
+          : null;
       const detailed = request?.nextUrl.searchParams.get("detailed") === "true";
       if (detailed) {
         const subjects = await this.subjectsService.getAllDetailed({
           onlyStudentVisible,
         });
+        const scopedSubjects = teacherAssignedSubjects
+          ? subjects.filter((s) =>
+              teacherAssignedSubjects.has(s.name.trim().toLowerCase()),
+            )
+          : subjects;
         return NextResponse.json(
-          { success: true, data: subjects },
+          { success: true, data: scopedSubjects },
           { headers: { "Cache-Control": "no-store" } },
         );
       }
       const names = await this.subjectsService.getAllNames({
         onlyStudentVisible,
       });
+      const scopedNames = teacherAssignedSubjects
+        ? names.filter((n) =>
+            teacherAssignedSubjects.has(n.trim().toLowerCase()),
+          )
+        : names;
       return NextResponse.json(
-        { success: true, data: names },
+        { success: true, data: scopedNames },
         { headers: { "Cache-Control": "no-store" } },
       );
     } catch (err: unknown) {

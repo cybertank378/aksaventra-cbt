@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { BaseController } from "@/core/base/BaseController";
 import { Result } from "@/core/base/Result";
 import { handleZodError } from "@/core/errors/handleZodError";
+import { getAssignedSubjectNamesForTeacher } from "@/modules/subjects/infrastructure/teacherSubjectScope";
 import {
   requireRequestRole,
   verifyRequestSession,
@@ -101,7 +102,7 @@ export class ExamController extends BaseController {
   }
 
   public async listExams(request: NextRequest): Promise<NextResponse> {
-    const { errorResponse } = await requireRequestRole(
+    const { session, errorResponse } = await requireRequestRole(
       request,
       EXAM_STAFF_ROLES,
     );
@@ -114,10 +115,23 @@ export class ExamController extends BaseController {
       return this.handleResult(result);
     }
 
-    return NextResponse.json({
-      success: true,
-      data: result.value.map((e) => e.toClientSnapshotDTO()),
-    });
+    const teacherAssignedSubjects =
+      session?.role === "TEACHER"
+        ? await getAssignedSubjectNamesForTeacher(session.userId)
+        : null;
+    const exams = teacherAssignedSubjects
+      ? result.value.filter((e) =>
+          teacherAssignedSubjects.has(e.courseName.trim().toLowerCase()),
+        )
+      : result.value;
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: exams.map((e) => e.toClientSnapshotDTO()),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   public async createExam(request: NextRequest): Promise<NextResponse> {

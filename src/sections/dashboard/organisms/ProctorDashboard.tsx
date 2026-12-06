@@ -8,16 +8,29 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FC, useEffect } from "react";
+import { type FC, useEffect, useState } from "react";
+import { parseStoredRoomAndSeat } from "@/libs/roomSeatUtils";
 import { useExamManagementApi } from "@/modules/exams/presentation/useExamManagementApi";
 import Button from "@/shared-ui/component/Button";
 
 export const ProctorDashboard: FC = () => {
   const router = useRouter();
   const { examsList, fetchExamsList, isLoading } = useExamManagementApi();
+  const [assignedRoom, setAssignedRoom] = useState<string | null>(null);
 
   useEffect(() => {
     fetchExamsList();
+    fetch("/api/users/me")
+      .then((res) => res.json())
+      .then((json) => {
+        if (json?.success && json?.data?.roomCode) {
+          const parsed = parseStoredRoomAndSeat(json.data.roomCode);
+          if (parsed.roomCode) {
+            setAssignedRoom(parsed.roomCode);
+          }
+        }
+      })
+      .catch(() => undefined);
   }, [fetchExamsList]);
 
   const proctorRooms = examsList.map((e) => {
@@ -29,8 +42,10 @@ export const ProctorDashboard: FC = () => {
     return {
       examId: String(e.examId || e.moodleCbtId),
       examTitle: e.title || e.courseName || `Ujian #${e.examId}`,
-      roomCode: raw.roomCode || "-",
-      roomName: raw.roomName || "Ruang Pengawas",
+      roomCode: assignedRoom || raw.roomCode || "-",
+      roomName: assignedRoom
+        ? `Ruang ${assignedRoom}`
+        : raw.roomName || "Ruang Pengawas",
       totalStudents: e.totalQuestions ?? e.questions?.length ?? 0,
       activeToken: e.activeToken || "-",
       startTime: raw.timeOpen

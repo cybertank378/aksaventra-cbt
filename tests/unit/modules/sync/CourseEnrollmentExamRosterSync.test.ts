@@ -262,6 +262,7 @@ describe("Moodle Course Enrollment -> Exam Participants Roster Sync", () => {
       subject: {
         findMany: vi.fn().mockResolvedValue([]),
         findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: "sub-ipa-8" }),
       },
       classGroup: {
         findFirst: vi.fn().mockResolvedValue(null),
