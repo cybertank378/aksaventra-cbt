@@ -34,6 +34,7 @@ export interface SyncCounts {
 
 export interface SyncResult {
   success: boolean;
+  queued?: boolean;
   counts: SyncCounts;
   syncedAt: string;
   errors: string[];
@@ -182,6 +183,7 @@ export interface MoodlePullPayload {
     parent_category_id?: number;
     parent_category_name?: string;
     parent_category_visible?: boolean | number;
+    enrolled_user_ids?: number[];
   }>;
   classes?: Array<{
     id: number;
@@ -200,6 +202,7 @@ export interface MoodlePullPayload {
     moodle_roles?: string;
     class_id?: number;
     class_name?: string;
+    enrolled_course_ids?: number[];
   }>;
   exams?: Array<{
     id: number;
@@ -216,6 +219,12 @@ export interface MoodlePullPayload {
     moodle_quiz_id?: number;
     source_type?: "cbt" | "quiz";
     question_ids?: number[];
+    enrolled_user_ids?: number[];
+    roster?: Array<{
+      user_id: number;
+      room_code?: string;
+      seat_number?: string;
+    }>;
   }>;
   questions?: Array<{
     id: number;

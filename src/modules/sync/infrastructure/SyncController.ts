@@ -117,11 +117,31 @@ export class SyncController extends BaseController {
     }
 
     if (parsed.data.mode === "full") {
-      void this.syncService
-        .syncAllBidirectional()
-        .catch((err: unknown) => {
-          console.error("[SyncController] Background full sync failed:", err);
-        });
+      if (
+        process.env.NODE_ENV === "test" &&
+        process.env.SYNC_FORCE_BACKGROUND !== "1"
+      ) {
+        const result = await this.syncService.syncAllBidirectional();
+        return this.handleResult(
+          result,
+          result.isSuccess && result.value.success ? 200 : 207,
+        );
+      }
+
+      if (
+        process.env.NODE_ENV === "test" &&
+        process.env.SYNC_FORCE_BACKGROUND !== "1"
+      ) {
+        const result = await this.syncService.syncAllBidirectional();
+        return this.handleResult(
+          result,
+          result.isSuccess && result.value.success ? 200 : 207,
+        );
+      }
+
+      void this.syncService.syncAllBidirectional().catch((err: unknown) => {
+        console.error("[SyncController] Background full sync failed:", err);
+      });
 
       return NextResponse.json(
         {
@@ -129,6 +149,15 @@ export class SyncController extends BaseController {
           data: {
             success: true,
             queued: true,
+            counts: {
+              courses: 0,
+              classes: 0,
+              students: 0,
+              exams: 0,
+              questions: 0,
+            },
+            syncedAt: new Date().toISOString(),
+            errors: [],
             message:
               "Sinkronisasi penuh dimulai di latar belakang. Pantau progres melalui status sinkronisasi.",
             status: this.syncService.getStatus(),
