@@ -1,3 +1,4 @@
+import { normalizeClassGroupName } from "@/libs/classGroupingUtils";
 import { prisma } from "@/libs/prisma";
 import {
   formatStoredRoomAndSeat,
@@ -111,7 +112,7 @@ export class ClassesRepository implements ClassesRepositoryInterface {
   }
 
   async getAllClasses(): Promise<ClassGroupDTO[]> {
-    const records = await prisma.classGroup.findMany({
+    let records = await prisma.classGroup.findMany({
       include: {
         _count: {
           select: { students: true },
@@ -119,6 +120,69 @@ export class ClassesRepository implements ClassesRepositoryInterface {
       },
       orderBy: { name: "asc" },
     });
+
+    // Auto-consolidate legacy per-student numbered classes (e.g. 7A_001, 7A_002 -> 7A)
+    const allNames = records.map((r) => r.name);
+    const hasNumberedDuplicates = records.some(
+      (r) => normalizeClassGroupName(r.name, allNames) !== r.name,
+    );
+    if (hasNumberedDuplicates) {
+      const byCanonical = new Map<string, typeof records>();
+      for (const rec of records) {
+        const canonical = normalizeClassGroupName(rec.name, allNames);
+        const key = canonical.toLowerCase();
+        const list = byCanonical.get(key) ?? [];
+        list.push(rec);
+        byCanonical.set(key, list);
+      }
+
+      for (const [key, list] of byCanonical.entries()) {
+        const canonical = normalizeClassGroupName(list[0].name, allNames);
+        const exactRow =
+          list.find((r) => r.name.toLowerCase() === key) ?? list[0];
+        const redundantIds = list
+          .filter((r) => r.id !== exactRow.id)
+          .map((r) => r.id);
+
+        if (exactRow.name !== canonical) {
+          await prisma.classGroup
+            .update({
+              where: { id: exactRow.id },
+              data: { name: canonical, code: canonical },
+            })
+            .catch(() => undefined);
+          await prisma.user
+            .updateMany({
+              where: { classGroupId: exactRow.id },
+              data: { className: canonical },
+            })
+            .catch(() => undefined);
+        }
+
+        if (redundantIds.length > 0) {
+          await prisma.user
+            .updateMany({
+              where: { classGroupId: { in: redundantIds } },
+              data: { classGroupId: exactRow.id, className: canonical },
+            })
+            .catch(() => undefined);
+          await prisma.classGroup
+            .deleteMany({
+              where: { id: { in: redundantIds } },
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      records = await prisma.classGroup.findMany({
+        include: {
+          _count: {
+            select: { students: true },
+          },
+        },
+        orderBy: { name: "asc" },
+      });
+    }
 
     return records.map((r) => ({
       id: r.id,

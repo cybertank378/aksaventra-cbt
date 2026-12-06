@@ -184,9 +184,11 @@ export interface MoodlePullPayload {
     parent_category_name?: string;
     parent_category_visible?: boolean | number;
     enrolled_user_ids?: number[];
+    teacher_user_ids?: number[];
   }>;
   classes?: Array<{
     id: number;
+    merged_cohort_ids?: number[];
     name: string;
     code?: string;
     description?: string;

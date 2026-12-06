@@ -41,7 +41,7 @@ export default async function ProctorRoomPage({
     : undefined;
 
   const assignedRoomCode =
-    user?.role === "PROCTOR" ? parsedRoom || "LAB-01" : undefined;
+    user?.role === "PROCTOR" ? parsedRoom || undefined : undefined;
 
   return (
     <ProctorRoomSection
