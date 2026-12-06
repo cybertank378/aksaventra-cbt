@@ -79,8 +79,8 @@ export const AdminDashboard: FC = () => {
       id: String(e.examId || e.moodleCbtId),
       title: e.title || e.courseName || `Ujian #${e.examId}`,
       courseName: e.courseName || "-",
-      activeParticipants: e.questions?.length || 0,
-      totalParticipants: e.questions?.length || 0,
+      activeParticipants: e.totalQuestions ?? e.questions?.length ?? 0,
+      totalParticipants: e.totalQuestions ?? e.questions?.length ?? 0,
       startTime: raw.timeOpen
         ? new Date(raw.timeOpen).toLocaleTimeString("id-ID", {
             hour: "2-digit",

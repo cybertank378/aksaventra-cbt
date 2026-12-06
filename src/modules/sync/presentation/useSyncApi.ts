@@ -73,6 +73,37 @@ export function useSyncApi() {
     }
   };
 
+  const pollUntilSyncCompletes = async (): Promise<SyncResult> => {
+    const maxAttempts = 200; // Up to ~8 minutes via lightweight 2.5s status polls
+    for (let i = 0; i < maxAttempts; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      const statusResp = await apiRequest<SyncWorkerStatus>("/api/sync", {
+        timeoutMs: 15_000,
+      });
+      const status = unwrapApiResponse(statusResp);
+      if (!status.isSyncing) {
+        if (status.lastResult) {
+          return status.lastResult;
+        }
+        return {
+          success: !status.lastError,
+          counts: {
+            courses: 0,
+            classes: 0,
+            students: 0,
+            exams: 0,
+            questions: 0,
+          },
+          syncedAt: status.lastSyncedAt ?? new Date().toISOString(),
+          errors: status.lastError ? [status.lastError] : [],
+        };
+      }
+    }
+    throw new Error(
+      "Sinkronisasi masih berjalan di latar belakang, silakan muat ulang halaman beberapa saat lagi.",
+    );
+  };
+
   const syncAll = async (): Promise<SyncResult> => {
     setIsLoading(true);
     setError(null);
@@ -82,7 +113,14 @@ export function useSyncApi() {
         body: { mode: "full" },
         timeoutMs: 90_000,
       });
-      return unwrapApiResponse(response);
+      const unwrapped = unwrapApiResponse(response);
+      if (
+        unwrapped.queued ||
+        unwrapped.errors?.includes("Sync already in progress")
+      ) {
+        return await pollUntilSyncCompletes();
+      }
+      return unwrapped;
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Sinkronisasi penuh gagal";

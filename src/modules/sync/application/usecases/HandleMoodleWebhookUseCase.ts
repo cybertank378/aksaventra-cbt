@@ -51,10 +51,14 @@ export class HandleMoodleWebhookUseCase
         const studentRes = await this.pullMasterDataUseCase.execute({
           entity: "user",
         });
+        const examRes = await this.pullMasterDataUseCase.execute({
+          entity: "cbt",
+        });
 
         const mergedErrors = [
           ...(classRes.isSuccess ? classRes.value.errors : []),
           ...(studentRes.isSuccess ? studentRes.value.errors : []),
+          ...(examRes.isSuccess ? examRes.value.errors : []),
         ];
 
         return Result.ok({
@@ -65,6 +69,36 @@ export class HandleMoodleWebhookUseCase
             students: studentRes.isSuccess
               ? studentRes.value.counts.students
               : 0,
+            exams: examRes.isSuccess ? examRes.value.counts.exams : 0,
+          },
+          syncedAt: new Date().toISOString(),
+          errors: mergedErrors,
+        });
+      }
+
+      // When a student is enrolled or unenrolled in a Moodle course (observer::on_user_enrolment_changed),
+      // sync both user accounts and exam course rosters so the student appears/disappears immediately.
+      if (event.entity === "user" && event.extra?.enrolment_action) {
+        const studentRes = await this.pullMasterDataUseCase.execute({
+          entity: "user",
+        });
+        const examRes = await this.pullMasterDataUseCase.execute({
+          entity: "cbt",
+        });
+
+        const mergedErrors = [
+          ...(studentRes.isSuccess ? studentRes.value.errors : []),
+          ...(examRes.isSuccess ? examRes.value.errors : []),
+        ];
+
+        return Result.ok({
+          success: mergedErrors.length === 0,
+          counts: {
+            ...counts,
+            students: studentRes.isSuccess
+              ? studentRes.value.counts.students
+              : 0,
+            exams: examRes.isSuccess ? examRes.value.counts.exams : 0,
           },
           syncedAt: new Date().toISOString(),
           errors: mergedErrors,

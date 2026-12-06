@@ -10,7 +10,7 @@ import { QuestionItemEntity } from "../domain/entities/QuestionItemEntity";
 import type { ExamRepositoryInterface } from "../domain/interfaces/ExamRepositoryInterface";
 
 export class ExamRepository implements ExamRepositoryInterface {
-  constructor(private readonly db: PrismaClient = defaultPrisma) { }
+  constructor(private readonly db: PrismaClient = defaultPrisma) {}
 
   private mapToEntity(exam: {
     id: string;
@@ -366,54 +366,60 @@ export class ExamRepository implements ExamRepositoryInterface {
             select: {
               id: true,
               status: true,
+              deviceHash: true,
               finalScore: true,
               startedAt: true,
               finishedAt: true,
+            },
+          },
+          _count: {
+            select: {
+              attempts: true,
             },
           },
         },
       }),
       typeof this.db.subject?.findMany === "function"
         ? this.db.subject
-          .findMany({
-            select: {
-              name: true,
-              courseIdNumber: true,
-              isVisible: true,
-              category: {
-                select: {
-                  name: true,
-                  isVisible: true,
-                  parent: {
-                    select: {
-                      name: true,
-                      isVisible: true,
+            .findMany({
+              select: {
+                name: true,
+                courseIdNumber: true,
+                isVisible: true,
+                category: {
+                  select: {
+                    name: true,
+                    isVisible: true,
+                    parent: {
+                      select: {
+                        name: true,
+                        isVisible: true,
+                      },
                     },
                   },
                 },
               },
-            },
-          })
-          .catch(async () =>
-            // Graceful fallback if CourseCategory table or columns are not yet migrated
-            this.db.subject
-              .findMany({
-                select: { name: true, isVisible: true },
-              })
-              .then((rows) =>
-                rows.map((r) => ({
-                  name: r.name,
-                  courseIdNumber: null as string | null,
-                  isVisible: r.isVisible,
-                  category: null as {
-                    name: string;
-                    isVisible: boolean;
-                    parent: { name: string; isVisible: boolean } | null;
-                  } | null,
-                })),
-              )
-              .catch(() => []),
-          )
+            })
+            .catch(async () =>
+              // Graceful fallback if CourseCategory table or columns are not yet migrated
+              this.db.subject
+                .findMany({
+                  select: { name: true, isVisible: true },
+                })
+                .then((rows) =>
+                  rows.map((r) => ({
+                    name: r.name,
+                    courseIdNumber: null as string | null,
+                    isVisible: r.isVisible,
+                    category: null as {
+                      name: string;
+                      isVisible: boolean;
+                      parent: { name: string; isVisible: boolean } | null;
+                    } | null,
+                  })),
+                )
+                .catch(() => []),
+            )
         : Promise.resolve([]),
     ]);
 
@@ -448,9 +454,24 @@ export class ExamRepository implements ExamRepositoryInterface {
     }
 
     const visibleExams = exams.filter((exam) => {
-      const hasAttempt = exam.attempts.length > 0;
-      if (hasAttempt) return true;
-      return !hiddenCourseNames.has(exam.courseName.trim().toLowerCase());
+      const rawAttempt = exam.attempts[0] ?? null;
+      const hasStartedAttempt =
+        rawAttempt !== null && rawAttempt.deviceHash !== "unbound";
+      if (hasStartedAttempt) return true;
+
+      if (hiddenCourseNames.has(exam.courseName.trim().toLowerCase())) {
+        return false;
+      }
+
+      // When an exam has an enrolled roster (_count.attempts > 0), only students enrolled in it may see it.
+      // Standalone exams with 0 assigned participants remain visible to all students.
+      const totalAssigned =
+        (exam as { _count?: { attempts?: number } })._count?.attempts ?? 0;
+      if (totalAssigned > 0 && exam.attempts.length === 0) {
+        return false;
+      }
+
+      return true;
     });
 
     const now = Date.now();
@@ -460,8 +481,16 @@ export class ExamRepository implements ExamRepositoryInterface {
       const availabilityStatus: "OPEN" | "UPCOMING" | "CLOSED" =
         now < openTime ? "UPCOMING" : now > closeTime ? "CLOSED" : "OPEN";
 
-      const totalQuestions = countsMap?.get(exam.id) ?? 0;
-      const studentAttempt = exam.attempts[0] ?? null;
+      const rawQ = (exam as { questionsJson?: unknown }).questionsJson;
+      const totalQuestions =
+        countsMap !== null
+          ? (countsMap.get(exam.id) ?? 0)
+          : Array.isArray(rawQ)
+            ? rawQ.length
+            : 0;
+      const rawAttempt = exam.attempts[0] ?? null;
+      const studentAttempt =
+        rawAttempt && rawAttempt.deviceHash !== "unbound" ? rawAttempt : null;
       const subjectMeta = subjectMetaByName.get(
         exam.courseName.trim().toLowerCase(),
       );
@@ -483,14 +512,14 @@ export class ExamRepository implements ExamRepositoryInterface {
         availabilityStatus,
         attempt: studentAttempt
           ? {
-            id: studentAttempt.id,
-            status: studentAttempt.status,
-            finalScore: studentAttempt.finalScore,
-            startedAt: studentAttempt.startedAt.toISOString(),
-            finishedAt: studentAttempt.finishedAt
-              ? studentAttempt.finishedAt.toISOString()
-              : null,
-          }
+              id: studentAttempt.id,
+              status: studentAttempt.status,
+              finalScore: studentAttempt.finalScore,
+              startedAt: studentAttempt.startedAt.toISOString(),
+              finishedAt: studentAttempt.finishedAt
+                ? studentAttempt.finishedAt.toISOString()
+                : null,
+            }
           : null,
       };
     });

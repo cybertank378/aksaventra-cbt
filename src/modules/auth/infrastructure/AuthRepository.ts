@@ -1,5 +1,5 @@
 import argon2 from "argon2";
-import { callMoodleApi } from "@/libs/moodleClient";
+import { callMoodleApi, resolveMoodleBaseUrl } from "@/libs/moodleClient";
 import { verifyStoredPasswordHash } from "@/libs/passwordVerifier";
 import { prisma as defaultPrisma, type PrismaClient } from "@/libs/prisma";
 import type { UserRole } from "@/security/rbacConfig";
@@ -286,12 +286,7 @@ export class AuthRepository implements AuthRepositoryInterface {
 
     // 2. Fallback: If user is a Moodle account or has no valid local password hash, authenticate with Moodle token.php
     if (user.moodleUserId !== null || !user.passwordHash) {
-      const moodleBaseUrl = (
-        process.env.MOODLE_INTERNAL_URL ||
-        process.env.MOODLE_URL ||
-        process.env.NEXT_PUBLIC_MOODLE_URL ||
-        "http://127.0.0.1:8080"
-      ).replace(/\/+$/, "");
+      const moodleBaseUrl = resolveMoodleBaseUrl();
       try {
         const res = await fetch(
           `${moodleBaseUrl}/login/token.php?username=${encodeURIComponent(
@@ -463,8 +458,7 @@ export class AuthRepository implements AuthRepositoryInterface {
     fullName: string;
     cbtId: number;
   } | null> {
-    const moodleBaseUrl =
-      process.env.NEXT_PUBLIC_MOODLE_URL || "http://127.0.0.1:8080";
+    const moodleBaseUrl = resolveMoodleBaseUrl();
 
     try {
       const res = await fetch(

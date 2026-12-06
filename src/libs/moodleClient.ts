@@ -6,27 +6,63 @@
  * and inspects Moodle exception / error codes.
  */
 
-function resolveMoodleWsEndpoint(): string {
-  if (process.env.MOODLE_WS_ENDPOINT) {
-    return process.env.MOODLE_WS_ENDPOINT.endsWith(
-      "/webservice/rest/server.php",
-    )
-      ? process.env.MOODLE_WS_ENDPOINT
-      : `${process.env.MOODLE_WS_ENDPOINT.replace(/\/+$/, "")}/webservice/rest/server.php`;
+const MOODLE_REST_PATH = "/webservice/rest/server.php";
+const DEV_FALLBACK_MOODLE_URL = "http://127.0.0.1:8080";
+
+/**
+ * Reads an env var and strips whitespace, wrapping quotes, and trailing slashes,
+ * so values like `"https://ujian.example.id/"` copied from .env still resolve correctly.
+ */
+function readEnvUrl(key: string): string {
+  const raw = process.env[key];
+  if (!raw) return "";
+  return raw
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .trim()
+    .replace(/\/+$/, "");
+}
+
+function stripRestPath(url: string): string {
+  return url
+    .replace(/\?.*$/, "")
+    .replace(/\/webservice\/rest\/server\.php$/i, "")
+    .replace(/\/+$/, "");
+}
+
+/**
+ * Moodle base URL (without /webservice/rest/server.php), resolved in this order:
+ * MOODLE_WS_ENDPOINT, MOODLE_INTERNAL_URL, MOODLE_URL, NEXT_PUBLIC_MOODLE_URL.
+ */
+export function resolveMoodleBaseUrl(): string {
+  const wsEndpoint = readEnvUrl("MOODLE_WS_ENDPOINT");
+  if (wsEndpoint) {
+    return stripRestPath(wsEndpoint);
   }
-  const baseUrl = (
-    process.env.MOODLE_INTERNAL_URL ||
-    process.env.MOODLE_URL ||
-    process.env.NEXT_PUBLIC_MOODLE_URL ||
-    "http://127.0.0.1:8080"
-  ).replace(/\/+$/, "");
-  return `${baseUrl}/webservice/rest/server.php`;
+  const base =
+    readEnvUrl("MOODLE_INTERNAL_URL") ||
+    readEnvUrl("MOODLE_URL") ||
+    readEnvUrl("NEXT_PUBLIC_MOODLE_URL") ||
+    DEV_FALLBACK_MOODLE_URL;
+  return stripRestPath(base);
+}
+
+export function resolveMoodleWsEndpoint(): string {
+  return `${resolveMoodleBaseUrl()}${MOODLE_REST_PATH}`;
 }
 
 const DEV_FALLBACK_MOODLE_TOKEN = "dev_moodle_ws_token_unconfigured";
 
-function resolveMoodleToken(): string {
-  const configured = process.env.MOODLE_WS_TOKEN?.trim();
+function readTimeoutEnv(key: string, fallback: number): number {
+  const parsed = Number(process.env[key]);
+  return Number.isFinite(parsed) && parsed >= 1000 ? parsed : fallback;
+}
+
+export function resolveMoodleToken(): string {
+  const configured = process.env.MOODLE_WS_TOKEN?.trim().replace(
+    /^['"]|['"]$/g,
+    "",
+  );
   if (configured) {
     return configured;
   }
@@ -75,9 +111,14 @@ export async function callMoodleApi<T = unknown>(
     params.action === "pull_questions" ||
     params.action === "pull_exams" ||
     params.action === "pull_courses" ||
+    params.action === "pull_categories" ||
     params.action === "pull_students" ||
     params.action === "pull_classes";
-  const timeoutMs = isAuthCheck ? 2500 : isBulkPull ? 300000 : 15000;
+  const timeoutMs = isAuthCheck
+    ? readTimeoutEnv("MOODLE_AUTH_TIMEOUT_MS", 2500)
+    : isBulkPull
+      ? readTimeoutEnv("MOODLE_BULK_TIMEOUT_MS", 300_000)
+      : readTimeoutEnv("MOODLE_REQUEST_TIMEOUT_MS", 15_000);
 
   let response: Response;
   try {
